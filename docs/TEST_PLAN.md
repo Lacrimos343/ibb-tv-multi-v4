@@ -8,6 +8,8 @@
 | A2 | `SELECT 0` подає напругу тільки на канал 0 | мультиметр на 5 виходах | NOT TESTED | |
 | A3 | `OFF` знімає напругу з усіх 5, BT лишається на зв'язку | мультиметр + телефон | NOT TESTED | |
 | A4 | Перемикання без `ESP.restart()` | лог `BOOT` не з'являється після `SELECT` | NOT TESTED | |
+| P1 | Діагностика всіх VTX: у журналі `PRB result` для кожного, `line=` і `tramp=/sa=` | «ДІАГНОСТИКА ВСІХ VTX», журнал | NOT TESTED | |
+| P2 | Те, що VTX відповів, відповідає таблиці протоколів (SPOT/BLITZ/3.3G — Tramp; MAX SOLO/T67 — SmartAudio) | `PRB result` | NOT TESTED | |
 | B1 | SPOT (Tramp): `v` читається після `SELECT 0` | лог RAW TX/RX, `RES ... CONFIG_CONFIRMED` | NOT TESTED | |
 | B2 | SPOT: `FREQ 4350` змінює реальну частоту | `RES OK readback=4350` + спектроаналізатор або частотомір | NOT TESTED | |
 | B3 | SPOT: `FREQ` з невірним readback дає FAIL | перевірка логіки (підмінити значення в тесті) | NOT TESTED | |
