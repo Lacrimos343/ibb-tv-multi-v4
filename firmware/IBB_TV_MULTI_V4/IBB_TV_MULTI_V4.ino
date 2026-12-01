@@ -2,11 +2,13 @@
  * IBB TV MULTI VTX v4 — контролер 5 аналогових VTX
  * Плата: ESP32-D0WD-V3, 4 MB Flash, Arduino ESP32 core 2.0.14, Partition: Huge APP (3MB No OTA)
  *
- * СТАТУС: НОВИЙ КАРКАС, НЕ ПЕРЕВІРЕНО НА ЗАЛІЗІ.
+ * СТАТУС: НЕ ПЕРЕВІРЕНО НА ЗАЛІЗІ.
  *   - Вихідники v3.9 у роботі НЕ збережено, цей код написано заново.
  *   - Tramp (IRC) реалізовано за старим перевіреним SPOT-кодом (16 байт, 9600 8N1).
  *   - SmartAudio: кадр і CRC ЗА ОПИСОМ TBS rev08 — НЕ ПЕРЕВІРЕНО; readback SmartAudio позначається UNVERIFIED.
- *   - NTSC-відео у цьому файлі НЕ підключено (окремий крок після перевірки керування).
+ *   - NTSC-відео: ESP_8_BIT_composite (локальна копія з libraries/, патч IBB: один буфер).
+ *     Вимагає Arduino-ESP32 core 2.0.14. Під час обміну з VTX переривання вимикаються,
+ *     тому відео на короткий час «завмирає» (до ~20 мс на одну команду).
  *
  * ПРАВИЛО: ACK від ESP32 означає лише «команду прийнято». Фактичний стан дає RES ... після readback.
  *
@@ -30,6 +32,11 @@
 #include <BluetoothSerial.h>
 #include <string.h>
 #include "driver/gpio.h"
+
+#if ESP_ARDUINO_VERSION_MAJOR != 2
+#error "IBB TV Multi v4: відео потребує Arduino-ESP32 core 2.0.x (перевірено 2.0.14). Встановіть 2.0.14 у Board Manager."
+#endif
+#include <ESP_8_BIT_GFX.h>
 
 #define FW_VERSION   "4.0.0-draft"
 #define BT_NAME      "IBB-TV-MULTI"
@@ -165,7 +172,7 @@ static void relaySet(int i, bool on) {
 static const LineTiming TRAMP_T = {104, 1};   // 9600 8N1
 static const LineTiming SA_T    = {208, 2};   // 4800 8N2
 
-static void lineTx(uint8_t pin, const LineTiming& t, const uint8_t* buf, size_t n) {
+static void lineTxImpl(uint8_t pin, const LineTiming& t, const uint8_t* buf, size_t n) {
   pinMode(pin, OUTPUT_OPEN_DRAIN);
   gpio_pullup_en((gpio_num_t)pin);
   digitalWrite(pin, HIGH);
@@ -187,7 +194,7 @@ static void lineTx(uint8_t pin, const LineTiming& t, const uint8_t* buf, size_t 
 }
 
 // Читання n байт; повертає false при таймауті.
-static bool lineRx(uint8_t pin, const LineTiming& t, uint8_t* buf, size_t n, uint32_t timeoutMs) {
+static bool lineRxImpl(uint8_t pin, const LineTiming& t, uint8_t* buf, size_t n, uint32_t timeoutMs) {
   pinMode(pin, INPUT_PULLUP);
   uint32_t t0 = millis();
   for (size_t i = 0; i < n; i++) {
@@ -204,6 +211,21 @@ static bool lineRx(uint8_t pin, const LineTiming& t, uint8_t* buf, size_t n, uin
     buf[i] = b;
   }
   return true;
+}
+
+// Обгортки: на час bit-bang вимикаємо переривання (ISR відео), інакше тайминг 104 мкс «плаває».
+// Відео на цей час завмирає; ціна ~17 мс на Tramp-кадр.
+static void lineTx(uint8_t pin, const LineTiming& t, const uint8_t* buf, size_t n) {
+  noInterrupts();
+  lineTxImpl(pin, t, buf, n);
+  interrupts();
+}
+
+static bool lineRx(uint8_t pin, const LineTiming& t, uint8_t* buf, size_t n, uint32_t timeoutMs) {
+  noInterrupts();
+  bool ok = lineRxImpl(pin, t, buf, n, timeoutMs);
+  interrupts();
+  return ok;
 }
 
 // ---------- Tramp (IRC) ----------
@@ -503,6 +525,73 @@ static void pollSource(Stream& s) {
   }
 }
 
+// ---------- NTSC-відео (тестовий екран статусу) ----------
+// Колір RGB332 (RRRGGGBB), бо ESP_8_BIT_GFX(true, 8).
+static ESP_8_BIT_GFX videoOut(true, 8);
+static uint32_t lastDrawMs = 0;
+static const uint8_t C_WHITE = 0xFF, C_GREEN = 0x1C, C_YELLOW = 0xFC, C_RED = 0xE0, C_GRAY = 0x6D, C_CYAN = 0x1F;
+
+static void drawScreen() {
+  char line[48];
+  videoOut.fillScreen(0x00);
+  videoOut.setTextWrap(false);
+
+  videoOut.setTextSize(2);
+  videoOut.setTextColor(C_WHITE);
+  videoOut.setCursor(16, 12);
+  videoOut.print("IBB TV MULTI");
+
+  videoOut.setTextSize(1);
+  videoOut.setTextColor(C_GRAY);
+  videoOut.setCursor(16, 40);
+  videoOut.print(SerialBT.hasClient() ? "BT: connected" : "BT: waiting for app");
+
+  const bool has = (selected >= 0);
+  videoOut.setTextColor(C_CYAN);
+  videoOut.setCursor(16, 60);
+  snprintf(line, sizeof(line), "VTX: %s", has ? VTX[selected].name : "NONE");
+  videoOut.print(line);
+
+  uint8_t stc = C_GRAY;
+  const char* st = "POWER_OFF";
+  if (has) {
+    st = stateName(rt[selected].state);
+    stc = (rt[selected].state == ST_CONFIG_CONFIRMED) ? C_GREEN
+        : (rt[selected].state == ST_ERROR) ? C_RED : C_YELLOW;
+  }
+  videoOut.setTextColor(stc);
+  videoOut.setCursor(16, 76);
+  snprintf(line, sizeof(line), "STATE: %s", st);
+  videoOut.print(line);
+
+  videoOut.setTextColor(C_WHITE);
+  videoOut.setCursor(16, 92);
+  snprintf(line, sizeof(line), "FREQ: %u MHz (readback)", has ? rt[selected].freqMhz : 0);
+  videoOut.print(line);
+
+  videoOut.setCursor(16, 104);
+  snprintf(line, sizeof(line), "POWER RAW: %u  PIT: %d", has ? rt[selected].powerRaw : 0,
+           (has && rt[selected].pit) ? 1 : 0);
+  videoOut.print(line);
+
+  char relays[N_VTX * 2 + 1];
+  for (int i = 0; i < N_VTX; i++) { relays[i * 2] = rt[i].powered ? '1' : '0'; relays[i * 2 + 1] = ' '; }
+  relays[N_VTX * 2] = 0;
+  videoOut.setTextColor(C_GRAY);
+  videoOut.setCursor(16, 124);
+  snprintf(line, sizeof(line), "RELAYS: %s", relays);
+  videoOut.print(line);
+
+  videoOut.setCursor(16, 144);
+  videoOut.print("RF power: unmeasured");
+  videoOut.setCursor(16, 156);
+  videoOut.print("Control: Bluetooth SPP");
+
+  videoOut.setCursor(16, 216);
+  snprintf(line, sizeof(line), "fw %s  heap %u", FW_VERSION, (unsigned)ESP.getFreeHeap());
+  videoOut.print(line);
+}
+
 void setup() {
   // Спочатку реле у OFF, потім OUTPUT, щоб не було короткого імпульсу ON після reset.
   for (int i = 0; i < N_VTX; i++) {
@@ -517,11 +606,16 @@ void setup() {
   Serial.begin(115200);
   SerialBT.begin(BT_NAME);
   delay(200);
-  emitf("BOOT fw=%s all_relays=OFF", FW_VERSION);
+  videoOut.begin();                       // NTSC на GPIO25 (після Bluetooth, щоб пам'ять вистачила)
+  emitf("BOOT fw=%s all_relays=OFF video=NTSC_GPIO25 heap=%u", FW_VERSION, (unsigned)ESP.getFreeHeap());
   emitState();
 }
 
 void loop() {
   pollSource(Serial);
   pollSource(SerialBT);
+  if (millis() - lastDrawMs >= 250) {
+    lastDrawMs = millis();
+    drawScreen();
+  }
 }
