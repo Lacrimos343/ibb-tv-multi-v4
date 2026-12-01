@@ -1,8 +1,13 @@
 package com.ibb.tvmulti
 
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
 /**
- * Модель VTX. Діапазони частот і рівні потужності — ПРОГРАМНІ обмеження, не паспортні дані.
- * Рівень з'являється в UI як «підтверджений» тільки після RES OK з readback (зберігається на телефоні).
+ * Модель VTX. Паспортний діапазон (freqMin/Max) показується за замовчуванням;
+ * розширений (hardMin/Max) — для спроб: результат підтверджує тільки readback з VTX.
+ * Рівні потужності з'являються як «підтверджені» лише після RES OK з readback
+ * (або якщо їх повідомив сам VTX: SmartAudio 2.1 / Tramp 'r').
  */
 enum class Proto { TRAMP, SMARTAUDIO }
 
@@ -11,26 +16,64 @@ data class PowerCandidate(val raw: Int, val label: String)
 data class VtxModel(
     val index: Int,
     val name: String,
+    val shortName: String,
     val proto: Proto,
     val band: String,
     val freqMinMhz: Int,
     val freqMaxMhz: Int,
+    val hardMinMhz: Int,
+    val hardMaxMhz: Int,
+    val presets: List<Int>,
     val powerCandidates: List<PowerCandidate>,
+    val powerNote: String,
 )
 
 val VTX_MODELS: List<VtxModel> = listOf(
     VtxModel(
-        index = 0, name = "SPOT DK1/DEC1", proto = Proto.TRAMP, band = "4.5G",
-        freqMinMhz = 4200, freqMaxMhz = 4996,
-        powerCandidates = listOf(
-            PowerCandidate(14, "P14"), PowerCandidate(27, "P27"),
-            PowerCandidate(30, "P30"), PowerCandidate(34, "P34"),
-        ),
+        index = 0, name = "SPOT DK1/DEC1", shortName = "SPOT", proto = Proto.TRAMP, band = "4.5",
+        freqMinMhz = 4200, freqMaxMhz = 4996, hardMinMhz = 4000, hardMaxMhz = 5100,
+        presets = listOf(4200, 4400, 4500, 4650, 4800, 4996),
+        powerCandidates = listOf(PowerCandidate(14, "14"), PowerCandidate(27, "27"), PowerCandidate(30, "30"), PowerCandidate(34, "34")),
+        powerNote = "Tramp: код, не мВт",
     ),
-    VtxModel(1, "RUSH MAX SOLO 5.8G", Proto.SMARTAUDIO, "5.8G", 5645, 5945, emptyList()),
-    VtxModel(2, "PEAK THOR T67", Proto.SMARTAUDIO, "5.8G", 5645, 5945, emptyList()),
-    VtxModel(3, "iFlight BLITZ 1.2G", Proto.TRAMP, "1.2G", 1080, 1280, emptyList()),
-    VtxModel(4, "RUSHFPV 3.3G", Proto.TRAMP, "3.3G", 3300, 3500, emptyList()),
+    VtxModel(
+        index = 1, name = "RUSH MAX SOLO", shortName = "MAX SOLO", proto = Proto.SMARTAUDIO, band = "5.8",
+        freqMinMhz = 5362, freqMaxMhz = 5945, hardMinMhz = 5300, hardMaxMhz = 5999,
+        presets = listOf(5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917),
+        powerCandidates = emptyList(),
+        powerNote = "SmartAudio: рівні дає сам VTX",
+    ),
+    VtxModel(
+        index = 2, name = "PEAK THOR T67", shortName = "THOR T67", proto = Proto.SMARTAUDIO, band = "5.8",
+        freqMinMhz = 5362, freqMaxMhz = 5945, hardMinMhz = 5300, hardMaxMhz = 5999,
+        presets = listOf(5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917),
+        powerCandidates = emptyList(),
+        powerNote = "SmartAudio: рівні дає сам VTX",
+    ),
+    VtxModel(
+        index = 3, name = "iFlight BLITZ 1.2G", shortName = "BLITZ", proto = Proto.TRAMP, band = "1.2",
+        freqMinMhz = 1080, freqMaxMhz = 1360, hardMinMhz = 1000, hardMaxMhz = 1400,
+        presets = listOf(1080, 1120, 1160, 1200, 1240, 1280, 1320, 1360),
+        powerCandidates = listOf(PowerCandidate(25, "25"), PowerCandidate(400, "400"), PowerCandidate(800, "800"), PowerCandidate(1600, "1600")),
+        powerNote = "Tramp: значення таблиці iFlight",
+    ),
+    VtxModel(
+        index = 4, name = "RUSHFPV 3.3G", shortName = "RUSH 3.3", proto = Proto.TRAMP, band = "3.3",
+        freqMinMhz = 3300, freqMaxMhz = 3400, hardMinMhz = 3200, hardMaxMhz = 3500,
+        presets = listOf(3300, 3325, 3350, 3375, 3400),
+        powerCandidates = listOf(PowerCandidate(25, "25"), PowerCandidate(200, "200"), PowerCandidate(1000, "1000"), PowerCandidate(2000, "2000")),
+        powerNote = "Tramp: 25/200/1000 перевірено",
+    ),
+)
+
+/** Дані з рядка INFO: те, що про себе повідомив VTX. */
+data class VtxInfo(
+    val proto: String,
+    val saVer: Int,          // -1 невідомо, 0=v1, 1=v2, 2=v2.1
+    val rMin: Int,
+    val rMax: Int,
+    val rPow: Int,
+    val levelsDbm: List<Int>,
 )
 
 /** Стан пристрою, який прислала прошивка рядком STATE. */
@@ -42,4 +85,7 @@ data class DeviceState(
     val raw: Int,
     val pit: Boolean,
     val relays: String,
+    val info: VtxInfo? = null,
 )
+
+fun dbmToMw(dbm: Int): Int = 10.0.pow(dbm / 10.0).roundToInt()

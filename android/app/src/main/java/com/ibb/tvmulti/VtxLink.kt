@@ -38,6 +38,8 @@ data class UiState(
     val log: List<String> = emptyList(),
     /** модель -> підтверджені readback рівні потужності (raw) */
     val confirmedPower: Map<Int, Set<Int>> = emptyMap(),
+    /** дозволити частоти поза паспортним діапазоном (спроба) */
+    val extendedRange: Boolean = false,
 )
 
 private data class Pending(val op: String, val arg: Int, val model: Int)
@@ -148,10 +150,14 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Частоту перевіряємо в застосунку до відправки, а остаточно — прошивка readback. */
+    fun setExtended(on: Boolean) { _ui.update { it.copy(extendedRange = on) } }
+
     fun setFreq(mhz: Int) {
         val m = currentModel() ?: run { log("Спершу оберіть VTX"); return }
-        if (mhz !in m.freqMinMhz..m.freqMaxMhz) {
-            log("Частота ${mhz} поза діапазоном ${m.freqMinMhz}–${m.freqMaxMhz} MHz для ${m.name}")
+        val lo = if (_ui.value.extendedRange) m.hardMinMhz else m.freqMinMhz
+        val hi = if (_ui.value.extendedRange) m.hardMaxMhz else m.freqMaxMhz
+        if (mhz !in lo..hi) {
+            log("Частота ${mhz} поза діапазоном ${lo}–${hi} MHz для ${m.name}")
             return
         }
         send("FREQ $mhz", Pending("FREQ", mhz, m.index))
@@ -162,9 +168,14 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
         send("POWER $raw", Pending("POWER", raw, m.index))
     }
 
-    fun pit() {
+    fun pit(on: Boolean = true) {
         val m = currentModel() ?: run { log("Спершу оберіть VTX"); return }
-        send("PIT", Pending("PIT", 0, m.index))
+        send(if (on) "PIT" else "UNPIT", Pending("PIT", if (on) 1 else 0, m.index))
+    }
+
+    fun refresh() {
+        val m = currentModel() ?: run { log("Спершу оберіть VTX"); return }
+        send("INFO", Pending("INFO", 0, m.index))
     }
 
     fun offAll() {
@@ -179,6 +190,7 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
         log(line)
         when {
             line.startsWith("STATE ") -> parseState(line)
+            line.startsWith("INFO ") -> parseInfo(line)
             line.startsWith("RES #") -> parseResult(line)
         }
     }
@@ -196,7 +208,23 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
             pit = kv["pit"] == "1",
             relays = kv["relays"] ?: "",
         )
-        _ui.update { it.copy(device = dev) }
+        _ui.update { st -> st.copy(device = dev.copy(info = if (dev.sel == st.device?.sel) st.device?.info else null)) }
+    }
+
+    private fun parseInfo(line: String) {
+        val kv = line.removePrefix("INFO ").split(' ')
+            .filter { it.contains('=') }
+            .associate { it.substringBefore('=') to it.substringAfter('=') }
+        val lv = (kv["lv"] ?: "-").split('/').mapNotNull { it.toIntOrNull() }
+        val info = VtxInfo(
+            proto = kv["proto"] ?: "",
+            saVer = kv["sa_ver"]?.toIntOrNull() ?: -1,
+            rMin = kv["rmin"]?.toIntOrNull() ?: 0,
+            rMax = kv["rmax"]?.toIntOrNull() ?: 0,
+            rPow = kv["rpow"]?.toIntOrNull() ?: 0,
+            levelsDbm = lv,
+        )
+        _ui.update { st -> st.copy(device = st.device?.copy(info = info)) }
     }
 
     private fun parseResult(line: String) {

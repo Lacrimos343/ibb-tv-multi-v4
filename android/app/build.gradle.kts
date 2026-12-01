@@ -12,8 +12,8 @@ android {
         applicationId = "com.ibb.tvmulti"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4000
-        versionName = "4.0.0-draft"
+        versionCode = 4100
+        versionName = "4.1.0"
     }
 
     buildFeatures {
@@ -36,6 +36,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
