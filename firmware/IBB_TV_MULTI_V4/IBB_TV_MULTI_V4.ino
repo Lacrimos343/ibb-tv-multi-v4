@@ -33,10 +33,17 @@
 #include <string.h>
 #include "driver/gpio.h"
 
+#define VIDEO_ENABLED 0   // ТЕСТ: 0 = лише Bluetooth/реле без відео (перевірити пару); 1 = з NTSC
+
+#if VIDEO_ENABLED
 #if ESP_ARDUINO_VERSION_MAJOR != 2
 #error "IBB TV Multi v4: відео потребує Arduino-ESP32 core 2.0.x (перевірено 2.0.14). Встановіть 2.0.14 у Board Manager."
 #endif
 #include <ESP_8_BIT_GFX.h>
+#define VIDEO_TAG "video=NTSC_GPIO25"
+#else
+#define VIDEO_TAG "video=OFF"
+#endif
 
 #define FW_VERSION   "4.0.0-draft"
 #define BT_NAME      "IBB-TV-MULTI"
@@ -525,6 +532,7 @@ static void pollSource(Stream& s) {
   }
 }
 
+#if VIDEO_ENABLED
 // ---------- NTSC-відео (тестовий екран статусу) ----------
 // Колір RGB332 (RRRGGGBB), бо ESP_8_BIT_GFX(true, 8).
 static ESP_8_BIT_GFX videoOut(true, 8);
@@ -592,6 +600,15 @@ static void drawScreen() {
   videoOut.print(line);
 }
 
+#endif  // VIDEO_ENABLED
+
+// Лог підключення Bluetooth SPP (видно в Serial Monitor)
+static void sppEvent(esp_spp_cb_event_t ev, esp_spp_cb_param_t* param) {
+  (void)param;
+  if (ev == ESP_SPP_SRV_OPEN_EVT) emit("BT: client connected");
+  if (ev == ESP_SPP_CLOSE_EVT)    emit("BT: client disconnected");
+}
+
 void setup() {
   // Спочатку реле у OFF, потім OUTPUT, щоб не було короткого імпульсу ON після reset.
   for (int i = 0; i < N_VTX; i++) {
@@ -606,16 +623,21 @@ void setup() {
   Serial.begin(115200);
   SerialBT.begin(BT_NAME);
   delay(200);
-  videoOut.begin();                       // NTSC на GPIO25 (після Bluetooth, щоб пам'ять вистачила)
-  emitf("BOOT fw=%s all_relays=OFF video=NTSC_GPIO25 heap=%u", FW_VERSION, (unsigned)ESP.getFreeHeap());
+  SerialBT.register_callback(sppEvent);
+#if VIDEO_ENABLED
+  videoOut.begin();                       // NTSC на GPIO25 (після Bluetooth)
+#endif
+  emitf("BOOT fw=%s all_relays=OFF %s heap=%u", FW_VERSION, VIDEO_TAG, (unsigned)ESP.getFreeHeap());
   emitState();
 }
 
 void loop() {
   pollSource(Serial);
   pollSource(SerialBT);
+#if VIDEO_ENABLED
   if (millis() - lastDrawMs >= 250) {
     lastDrawMs = millis();
     drawScreen();
   }
+#endif
 }
