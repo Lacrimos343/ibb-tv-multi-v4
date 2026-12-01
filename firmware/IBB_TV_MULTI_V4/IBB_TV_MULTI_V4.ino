@@ -57,6 +57,15 @@
 #define RELAY_OFF    HIGH
 
 // Оголошено на початку, бо Arduino IDE ставить прототипи функцій вище за решту коду.
+struct SaInfo {
+  uint8_t ver;        // 0=v1, 1=v2, 2=v2.1
+  uint8_t ch, pow, mode;
+  uint16_t freq;
+  uint8_t dbm;        // лише v2.1
+  uint8_t nLv;
+  uint8_t lv[8];
+};
+
 struct LineTiming {
   uint32_t bitUs;
   uint8_t stopBits;
@@ -360,14 +369,6 @@ static uint8_t crc8DVBS2(const uint8_t* d, size_t n) {
   return c;
 }
 
-struct SaInfo {
-  uint8_t ver;        // 0=v1, 1=v2, 2=v2.1
-  uint8_t ch, pow, mode;
-  uint16_t freq;
-  uint8_t dbm;        // лише v2.1
-  uint8_t nLv;
-  uint8_t lv[8];
-};
 
 // Надсилає кадр і розбирає першу валідну відповідь. rspCmd/payload — що VTX повернув.
 static bool saTransact(int i, uint8_t cmd, const uint8_t* payload, uint8_t plen,
