@@ -112,10 +112,22 @@ struct VtxCfg {
 static const VtxCfg VTX[N_VTX] = {
   {"SPOT DK1/DEC1 4.5G",   PROTO_TRAMP,        17, 18, 4200, 4996, 4000, 5100},
   {"RUSH MAX SOLO 5.8G",   PROTO_SMARTAUDIO,   16, 19, 5362, 5945, 5300, 5999},
-  {"PEAK THOR T67",        PROTO_SMARTAUDIO,   32, 22, 5362, 5945, 5300, 5999},
+  {"PEAK THOR T67",        PROTO_SMARTAUDIO,   32, 22, 6110, 7210, 6000, 7500},
   {"iFlight BLITZ 1.2G",   PROTO_TRAMP,        33, 23, 1080, 1360, 1000, 1400},
   {"RUSHFPV 3.3G",         PROTO_TRAMP,        21, 27, 3300, 3400, 3200, 3500},
 };
+
+// PEAK THOR T67: 64 каналів 6110–7210 МГц, бенди A,B,E,F,R,P,H,U по 8 (таблиця виробника / PX4 docs).
+// VTX керується ІНДЕКСОМ каналу (SmartAudio 0x07), а не частотою.
+static const uint16_t T67_FREQ[64] = {
+  6110,6130,6150,6170,6190,6210,6230,6250,  6270,6290,6310,6330,6350,6370,6390,6410,
+  6430,6450,6470,6490,6510,6530,6550,6570,  6590,6610,6630,6650,6670,6690,6710,6730,
+  6750,6770,6790,6810,6830,6850,6870,6890,  6910,6930,6950,6970,6990,7010,7030,7050,
+  7070,7090,7110,7130,7150,7170,7190,7210,  6115,6265,6425,6585,6745,6905,7065,7185 };
+static int t67Index(uint16_t mhz) {
+  for (int k = 0; k < 64; k++) if (T67_FREQ[k] == mhz) return k;
+  return -1;
+}
 
 struct VtxRuntime {
   bool powered;
@@ -234,13 +246,15 @@ static void lineTxImpl(uint8_t pin, const LineTiming& t, const uint8_t* buf, siz
   pinMode(pin, t.inverted ? INPUT_PULLDOWN : INPUT_PULLUP);
 }
 
-// Один байт: чекає старт-біт до timeoutUs. Повертає -1 при таймауті.
+// Один байт: старт-біт чекаємо З УВІМКНЕНИМИ перериваннями (відео не страждає),
+// переривання вимикаються лише на ~1-2 мс самого байта. Повертає -1 при таймауті.
 static int lineRxByte(uint8_t pin, const LineTiming& t, uint32_t timeoutUs) {
   const bool idle = !t.inverted;
   uint32_t t0 = micros();
   while (digitalRead(pin) == (idle ? HIGH : LOW)) {
     if ((uint32_t)(micros() - t0) > timeoutUs) return -1;
   }
+  noInterrupts();
   delayMicroseconds(t.bitUs + t.bitUs / 2);       // центр першого біта даних
   uint8_t b = 0;
   for (int k = 0; k < 8; k++) {
@@ -250,6 +264,7 @@ static int lineRxByte(uint8_t pin, const LineTiming& t, uint32_t timeoutUs) {
     delayMicroseconds(t.bitUs);
   }
   delayMicroseconds(t.bitUs * t.stopBits - t.bitUs / 2);
+  interrupts();
   return b;
 }
 
@@ -259,32 +274,43 @@ static void lineTx(uint8_t pin, const LineTiming& t, const uint8_t* buf, size_t 
   interrupts();
 }
 
-// Читання n байт; false при таймауті. Переривання вимкнені лише на час прийому.
+// Читання n байт; false при таймауті.
 static bool lineRx(uint8_t pin, const LineTiming& t, uint8_t* buf, size_t n, uint32_t timeoutMs) {
   pinMode(pin, t.inverted ? INPUT_PULLDOWN : INPUT_PULLUP);
-  noInterrupts();
-  bool ok = true;
   for (size_t i = 0; i < n; i++) {
     int b = lineRxByte(pin, t, i == 0 ? timeoutMs * 1000UL : 5000UL);
-    if (b < 0) { ok = false; break; }
+    if (b < 0) return false;
     buf[i] = (uint8_t)b;
   }
-  interrupts();
-  return ok;
+  return true;
 }
 
-// Потік: до maxN байт; перший байт — до firstMs, далі пауза > 3 мс = кінець кадру. Повертає кількість.
+// Потік: до maxN байт; перший байт — до firstMs, далі пауза > 3 мс = кінець. Повертає кількість.
 static size_t lineRxStream(uint8_t pin, const LineTiming& t, uint8_t* buf, size_t maxN, uint32_t firstMs) {
   pinMode(pin, t.inverted ? INPUT_PULLDOWN : INPUT_PULLUP);
-  noInterrupts();
   size_t n = 0;
   while (n < maxN) {
     int b = lineRxByte(pin, t, n == 0 ? firstMs * 1000UL : 3000UL);
     if (b < 0) break;
     buf[n++] = (uint8_t)b;
   }
-  interrupts();
   return n;
+}
+
+// Діагностика лінії: рівень і кількість перепадів за ms мілісекунд (переривання увімкнені).
+static void lineProbe(uint8_t pin, bool pullUp, uint32_t ms) {
+  pinMode(pin, pullUp ? INPUT_PULLUP : INPUT_PULLDOWN);
+  int first = digitalRead(pin), prev = first;
+  uint32_t edges = 0, lows = 0, n = 0;
+  uint32_t t0 = millis();
+  while (millis() - t0 < ms) {
+    int v = digitalRead(pin);
+    if (v != prev) { edges++; prev = v; }
+    if (!v) lows++;
+    n++;
+  }
+  emitf("LINE pin=%u first=%d last=%d edges=%lu low%%=%lu", pin, first, prev,
+        (unsigned long)edges, (unsigned long)(n ? lows * 100UL / n : 0));
 }
 
 // ---------- Tramp (IRC) ----------
@@ -314,13 +340,20 @@ static bool trampExchange(int i, char op, uint16_t val, uint8_t rsp[16]) {
   trampBuild(req, op, val);
   logRaw("TX", "TRAMP", req, 16);
   lineTx(VTX[i].dataPin, TRAMP_T, req, 16);
-  delay(5);
-  if (!lineRx(VTX[i].dataPin, TRAMP_T, rsp, 16, 150)) {
-    logRaw("RX", "TRAMP", rsp, 0);
-    return false;
+  // Слухаємо одразу, без паузи: потік до ~48 байт, далі шукаємо валідний кадр з потрібним op
+  // (відповідь може йти після ехо запиту і з довільним зсувом).
+  uint8_t buf[128];
+  size_t n = lineRxStream(VTX[i].dataPin, TRAMP_T, buf, sizeof(buf), 120);
+  logRaw("RX", "TRAMP", buf, n);
+  if (n == 0 || (n >= 16 && buf[0] == 0 && buf[1] == 0)) lineProbe(VTX[i].dataPin, true, 25);
+  bool found = false;
+  for (size_t k = 0; k + 16 <= n; k++) {
+    if (buf[k] == 0x0F && trampValid(buf + k) && buf[k + 1] == (uint8_t)op) {
+      memcpy(rsp, buf + k, 16);
+      found = true;                                // беремо останній валідний (не ехо)
+    }
   }
-  logRaw("RX", "TRAMP", rsp, 16);
-  return trampValid(rsp);
+  return found;
 }
 
 // readback 'v': частота, налаштована потужність (байти 4-5), pit (байт 7)
@@ -523,9 +556,15 @@ static void doFreq(uint32_t id, uint16_t mhz) {
     ok = trampReadback(i, &got, &pw, &pit);
     if (ok) { rt[i].powerRaw = pw; rt[i].pit = pit; }
   } else {
-    uint8_t p[2] = {(uint8_t)(mhz >> 8), (uint8_t)(mhz & 0xFF)};
     uint8_t c, d[40], l;
-    saTransact(i, 0x09, p, 2, &c, d, &l);
+    const int ci = (i == 2) ? t67Index(mhz) : -1;      // T67: канал за індексом
+    if (ci >= 0) {
+      uint8_t pc = (uint8_t)ci;
+      saTransact(i, 0x07, &pc, 1, &c, d, &l);
+    } else {
+      uint8_t p[2] = {(uint8_t)(mhz >> 8), (uint8_t)(mhz & 0xFF)};
+      saTransact(i, 0x09, p, 2, &c, d, &l);
+    }
     delay(100);
     SaInfo s;
     ok = saGet(i, &s);

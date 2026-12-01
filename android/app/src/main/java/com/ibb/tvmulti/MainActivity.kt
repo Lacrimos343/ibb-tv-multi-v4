@@ -455,12 +455,9 @@ private fun PowerBlock(vm: VtxLinkModel, ui: UiState, model: VtxModel, dev: Devi
         if (info != null && info.saVer == 2 && info.levelsDbm.isNotEmpty()) {
             // SmartAudio 2.1: рівні повідомив сам VTX
             for (dbm in info.levelsDbm) tiles += PowerTile(dbm, "≈${dbmToMw(dbm)}", "$dbm dBm · від VTX", true)
-        } else if (info != null && info.saVer == 1) {
-            // v2: індекси таблиці 0..3 (25/200/500/800 за TBS), підтверджуються readback
-            val names = listOf("25", "200", "500", "800")
-            for (k in 0..3) tiles += PowerTile(k, names[k], "рівень ${k + 1}", confirmed.contains(k))
-        } else if (info != null && info.saVer == 0) {
-            for (v in listOf(7, 16, 25, 40)) tiles += PowerTile(v, "$v", "DAC", confirmed.contains(v))
+        } else {
+            // v1/v2 (або VTX ще не відповів): індекси таблиці з паспорта моделі
+            for (c in model.powerCandidates) tiles += PowerTile(c.raw, c.label, "індекс ${c.raw}", confirmed.contains(c.raw))
         }
     } else {
         // Tramp: кандидати, плюс максимум, який повідомив VTX ('r')
