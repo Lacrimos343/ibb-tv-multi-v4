@@ -1,6 +1,10 @@
 package com.ibb.tvmulti
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -34,7 +38,10 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -60,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -140,7 +148,8 @@ private fun AppScreen(vm: VtxLinkModel = viewModel()) {
         }
 
         ResultBar(status = ui.lastStatus, text = ui.lastText)
-        LogPanel(ui.log)
+        DiagPanel(ui = ui, vm = vm)
+        LogPanel(ui.log, vm)
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -191,11 +200,11 @@ private fun TileGrid(ui: UiState, vm: VtxLinkModel) {
                                 model = m,
                                 selected = ui.selectedModel == m.index,
                                 device = if (ui.selectedModel == m.index) ui.device else null,
-                                enabled = ui.connected,
+                                enabled = ui.connected && !ui.probing,
                                 onClick = { vm.selectVtx(m.index) },
                             )
                         } else if (idx == VTX_MODELS.size) {
-                            OffTile(enabled = ui.connected, onClick = { vm.offAll() })
+                            OffTile(enabled = ui.connected && !ui.probing, onClick = { vm.offAll() })
                         }
                     }
                 }
@@ -288,13 +297,17 @@ private fun ControlPanel(vm: VtxLinkModel, ui: UiState, model: VtxModel) {
             Column(Modifier.weight(1f)) {
                 Text(model.name, color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text("${model.band} ГГц · ${if (model.proto == Proto.TRAMP) "IRC Tramp" else "SmartAudio"}", color = Muted, fontSize = 13.sp)
+                val lk = dev?.link ?: ""
+                if (lk.isNotEmpty() && lk != "unknown" && lk != "none") Text("лінк: $lk", color = Ok, fontSize = 11.sp)
+                else if (dev != null && dev.powered) Text("лінк не визначено — VTX не відповідав", color = Warn, fontSize = 11.sp)
             }
             Chip(
                 text = when (dev?.state) {
                     "CONFIG_CONFIRMED" -> "ПІДТВЕРДЖЕНО"
                     "ERROR" -> "ПОМИЛКА"
                     "PIT_CONFIRMED_BY_DEVICE" -> "PIT"
-                    "POWER_ON_DATA_UNVERIFIED" -> "БЕЗ ВІДПОВІДІ"
+                    "POWER_ON_DATA_UNVERIFIED" -> "VTX МОВЧИТЬ"
+                    "CMD_SENT_UNVERIFIED" -> "НАДІСЛАНО · НЕ ПІДТВЕРДЖЕНО"
                     "PIT_REQUESTED_UNVERIFIED" -> "PIT?"
                     else -> "…"
                 },
@@ -499,6 +512,7 @@ private fun ModesBlock(vm: VtxLinkModel) {
             Box(Modifier.weight(1f)) { IconBtn(Icons.Filled.Bedtime, "PIT", "знизити") { vm.pit(true) } }
             Box(Modifier.weight(1f)) { IconBtn(Icons.Filled.Bolt, "ВИХІД", "з PIT") { vm.pit(false) } }
             Box(Modifier.weight(1f)) { IconBtn(Icons.Filled.Refresh, "ОНОВИТИ", "запит VTX") { vm.refresh() } }
+            Box(Modifier.weight(1f)) { IconBtn(Icons.Filled.BugReport, "ДІАГН.", "цей VTX") { vm.probeSelected() } }
         }
     }
 }
@@ -558,10 +572,87 @@ private fun Hint(text: String) {
     )
 }
 
+// ---------- Діагностика ----------
+@Composable
+private fun DiagPanel(ui: UiState, vm: VtxLinkModel) {
+    if (!ui.connected) return
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(Panel)
+            .border(BorderStroke(1.dp, Line), RoundedCornerShape(24.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SectionTitle(Icons.Filled.BugReport, "ДІАГНОСТИКА")
+        Text(
+            "Проганяє кожен VTX: вмикає живлення, слухає лінію, питає по Tramp і SmartAudio (усі полярності) і показує, " +
+                "що відповідає. ≈12 с на VTX, наприкінці все вимикається. Після неї надішліть журнал.",
+            color = Muted, fontSize = 12.sp,
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (ui.probing) Line else Khaki)
+                .clickable(enabled = !ui.probing) { vm.probeAll() }
+                .padding(vertical = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(if (ui.probing) "ТРИВАЄ ДІАГНОСТИКА…" else "ДІАГНОСТИКА ВСІХ VTX", color = Bg, fontWeight = FontWeight.Black, fontSize = 14.sp)
+        }
+        for (m in VTX_MODELS) {
+            val r = ui.probeResults[m.index] ?: continue
+            val answered = r.tramp != "none" || r.sa != "none"
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Bg)
+                    .border(BorderStroke(1.dp, if (answered) Ok else Warn), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(m.name, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(
+                    if (answered) "Відповідає: ${r.proto} · ${if (r.tramp != "none") r.tramp else r.sa}"
+                    else "Не відповідає ні по Tramp, ні по SmartAudio",
+                    color = if (answered) Ok else Warn, fontSize = 12.sp,
+                )
+                Text(
+                    "Лінія даних: " + when (r.line) {
+                        "FLOATING" -> "ні до чого не підтягнута (висить)"
+                        "HELD_HIGH" -> "тримається HIGH ззовні (є підтяжка/VTX)"
+                        "HELD_LOW" -> "тримається LOW ззовні (підтяжка до землі на вході VTX)"
+                        else -> r.line
+                    },
+                    color = Muted, fontSize = 11.sp,
+                )
+                if (r.hint.isNotEmpty()) Text(r.hint, color = Muted, fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+private fun copyToClipboard(ctx: Context, text: String) {
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("IBB TV Multi log", text))
+}
+
+private fun shareText(ctx: Context, text: String) {
+    val i = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "IBB TV Multi — журнал")
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    ctx.startActivity(Intent.createChooser(i, "Надіслати журнал").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
 @Composable
 private fun ResultBar(status: String, text: String) {
-    if (status.isEmpty()) return
-    val c = when (status) { "OK" -> Ok; "FAIL" -> Err; else -> Warn }
+    if (status.isEmpty() && text.isEmpty()) return
+    val c = when (status) { "OK" -> Ok; "FAIL" -> Err; "" -> Khaki; else -> Warn }
     Row(
         Modifier
             .fillMaxWidth()
@@ -572,14 +663,18 @@ private fun ResultBar(status: String, text: String) {
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(status, color = c, fontWeight = FontWeight.Black, fontSize = 14.sp)
-        Text(text, color = TextMain, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        if (status.isNotEmpty()) Text(
+            when (status) { "OK" -> "OK"; "FAIL" -> "ПОМИЛКА"; else -> "НЕ ПІДТВЕРДЖЕНО" },
+            color = c, fontWeight = FontWeight.Black, fontSize = 13.sp,
+        )
+        Text(text, color = TextMain, fontSize = 12.sp, modifier = Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun LogPanel(log: List<String>) {
+private fun LogPanel(log: List<String>, vm: VtxLinkModel) {
     var open by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
     Column(
         Modifier
             .fillMaxWidth()
@@ -596,12 +691,36 @@ private fun LogPanel(log: List<String>) {
             Text("ЖУРНАЛ (${log.size})", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
             Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = Muted)
         }
+        Row(
+            Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            LogBtn(Icons.Filled.Share, "НАДІСЛАТИ") { shareText(ctx, vm.logText()) }
+            LogBtn(Icons.Filled.ContentCopy, "КОПІЮВАТИ") { copyToClipboard(ctx, vm.logText()) }
+        }
         if (open) {
             Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
-                log.takeLast(40).forEach {
+                log.takeLast(60).forEach {
                     Text(it, color = Muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LogBtn(icon: ImageVector, title: String, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Bg)
+            .border(BorderStroke(1.dp, Line), RoundedCornerShape(12.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, null, tint = Khaki, modifier = Modifier.size(16.dp))
+        Text(title, color = TextMain, fontSize = 11.sp, fontWeight = FontWeight.Black)
     }
 }

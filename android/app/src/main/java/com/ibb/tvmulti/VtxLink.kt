@@ -22,11 +22,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-private const val LOG_MAX = 200
+private const val LOG_MAX = 900
 
 data class UiState(
     val connected: Boolean = false,
@@ -40,6 +42,10 @@ data class UiState(
     val confirmedPower: Map<Int, Set<Int>> = emptyMap(),
     /** дозволити частоти поза паспортним діапазоном (спроба) */
     val extendedRange: Boolean = false,
+    /** іде діагностика (PROBE) */
+    val probing: Boolean = false,
+    /** результати діагностики за номером VTX */
+    val probeResults: Map<Int, ProbeResult> = emptyMap(),
 )
 
 private data class Pending(val op: String, val arg: Int, val model: Int)
@@ -59,6 +65,9 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
     private var readJob: Job? = null
     private var nextId = 1
     private val pending = ConcurrentHashMap<Int, Pending>()
+    private var probeJob: Job? = null
+    private var lastProbeVtx = -1
+    private var selectRetried = false
 
     // ---------- Підключення ----------
     @SuppressLint("MissingPermission")
@@ -145,6 +154,8 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
 
     fun selectVtx(model: Int) {
         if (!_ui.value.connected) { log("Немає з'єднання"); return }
+        if (_ui.value.probing) { log("Іде діагностика — зачекайте"); return }
+        selectRetried = false
         _ui.update { it.copy(selectedModel = model, lastStatus = "", lastText = "") }
         send(if (model < 0) "SELECT -1" else "SELECT $model", Pending("SELECT", model, model))
     }
@@ -183,6 +194,48 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(selectedModel = -1) }
     }
 
+    /** Діагностика одного VTX (вибраного). Прошивка вмикає живлення цього VTX і ~12 с слухає/питає лінію. */
+    fun probeSelected() {
+        val m = currentModel() ?: run { log("Спершу оберіть VTX"); return }
+        if (_ui.value.probing) return
+        probeJob = viewModelScope.launch {
+            _ui.update { it.copy(probing = true) }
+            probeOne(m.index)
+            _ui.update { it.copy(probing = false) }
+        }
+    }
+
+    /** Діагностика всіх 5 VTX по черзі; наприкінці живлення вимикається. ≈1 хв. */
+    fun probeAll() {
+        if (!_ui.value.connected) { log("Немає з'єднання"); return }
+        if (_ui.value.probing) return
+        probeJob = viewModelScope.launch {
+            _ui.update { it.copy(probing = true, probeResults = emptyMap(), lastStatus = "", lastText = "Діагностика всіх VTX…") }
+            for (m in VTX_MODELS) {
+                if (!_ui.value.connected) break
+                _ui.update { it.copy(selectedModel = m.index, lastText = "Діагностика ${m.shortName}… (≈12 с)") }
+                probeOne(m.index)
+            }
+            if (_ui.value.connected) {
+                send("SELECT -1", Pending("SELECT", -1, -1))
+                _ui.update { it.copy(selectedModel = -1) }
+            }
+            _ui.update { it.copy(probing = false, lastStatus = "OK", lastText = "Діагностику завершено. Результати — у розділі «ДІАГНОСТИКА». Надішліть журнал.") }
+        }
+    }
+
+    private suspend fun probeOne(n: Int) {
+        val id = send("PROBE $n", Pending("PROBE", n, n))
+        val done = withTimeoutOrNull(60_000) {
+            while (pending.containsKey(id)) delay(200)
+            true
+        }
+        if (done == null) { pending.remove(id); log("Діагностика VTX $n: немає відповіді за 60 с") }
+    }
+
+    /** Весь журнал одним текстом — для копіювання або надсилання. */
+    fun logText(): String = _ui.value.log.joinToString("\n")
+
     fun currentModel(): VtxModel? = VTX_MODELS.getOrNull(_ui.value.selectedModel)
 
     // ---------- Прийом ----------
@@ -192,6 +245,30 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
             line.startsWith("STATE ") -> parseState(line)
             line.startsWith("INFO ") -> parseInfo(line)
             line.startsWith("RES #") -> parseResult(line)
+            line.startsWith("PRB ") -> parseProbe(line)
+        }
+    }
+
+    private fun kvOf(line: String): Map<String, String> =
+        line.split(' ').filter { it.contains('=') }.associate { it.substringBefore('=') to it.substringAfter('=') }
+
+    private fun parseProbe(line: String) {
+        when {
+            line.startsWith("PRB start ") -> lastProbeVtx = kvOf(line)["vtx"]?.toIntOrNull() ?: -1
+            line.startsWith("PRB result ") -> {
+                val kv = kvOf(line)
+                val v = kv["vtx"]?.toIntOrNull() ?: return
+                val r = ProbeResult(v, kv["tramp"] ?: "none", kv["sa"] ?: "none", kv["proto"] ?: "", kv["line"] ?: "")
+                _ui.update { st -> st.copy(probeResults = st.probeResults + (v to r)) }
+            }
+            line.startsWith("PRB hint:") -> {
+                val h = line.removePrefix("PRB hint:").trim()
+                val v = lastProbeVtx
+                _ui.update { st ->
+                    val cur = st.probeResults[v] ?: return@update st
+                    st.copy(probeResults = st.probeResults + (v to cur.copy(hint = h)))
+                }
+            }
         }
     }
 
@@ -207,6 +284,7 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
             raw = kv["raw"]?.toIntOrNull() ?: 0,
             pit = kv["pit"] == "1",
             relays = kv["relays"] ?: "",
+            link = kv["link"] ?: "",
         )
         _ui.update { st -> st.copy(device = dev.copy(info = if (dev.sel == st.device?.sel) st.device?.info else null)) }
     }
@@ -223,6 +301,9 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
             rMax = kv["rmax"]?.toIntOrNull() ?: 0,
             rPow = kv["rpow"]?.toIntOrNull() ?: 0,
             levelsDbm = lv,
+            rpt = kv["rpt"]?.toIntOrNull() ?: 0,
+            link = kv["link"] ?: "",
+            blind = kv["blind"] == "1",
         )
         _ui.update { st -> st.copy(device = st.device?.copy(info = info)) }
     }
@@ -233,7 +314,6 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
         val id = parts.getOrNull(1)?.removePrefix("#")?.toIntOrNull() ?: return
         val status = parts.getOrNull(2) ?: ""
         val pend = pending.remove(id)
-        val text = line.substringAfter("#$id ").substringAfter(' ')
 
         if (pend != null && status == "OK" && pend.op == "POWER") {
             val readback = Regex("readback=(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull()
@@ -243,9 +323,54 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
         }
         _ui.update { it.copy(
             lastStatus = status,
-            lastText = text,
+            lastText = describe(status, line, pend),
             pendingIds = pending.size,
         ) }
+        // VTX мовчав одразу після вмикання — він міг ще вантажитися: один автоматичний повтор запиту
+        if (pend != null && pend.op == "SELECT" && pend.model >= 0 && status == "UNVERIFIED" && !selectRetried) {
+            selectRetried = true
+            viewModelScope.launch {
+                delay(3000)
+                if (_ui.value.selectedModel == pend.model && !_ui.value.probing) refresh()
+            }
+        }
+    }
+
+    /** Людське пояснення відповіді прошивки (сирий рядок лишається в журналі). */
+    private fun describe(status: String, line: String, pend: Pending?): String {
+        val kv = kvOf(line)
+        val op = pend?.op ?: ""
+        val ms = kv["ms"]?.let { " · ${it} мс" } ?: ""
+        val reason = kv["reason"] ?: ""
+        return when {
+            op == "SELECT" && status == "OK" ->
+                if (pend?.model == -1) "Живлення знято з усіх VTX"
+                else "VTX відповів: ${kv["freq"] ?: "?"} MHz · лінк ${kv["link"] ?: "?"}$ms"
+            op == "SELECT" && status == "UNVERIFIED" ->
+                "VTX увімкнено, але на запит даних мовчить. Керування може працювати «наосліп» — перевіряйте приймачем. Натисніть ДІАГНОСТИКА$ms"
+            op == "FREQ" && status == "OK" -> {
+                val note = if (kv["note"] != null) " (канал підтверджено; частота в таблиці інша)" else ""
+                "Частоту підтвердив VTX: ${kv["readback"] ?: kv["freq"]} MHz$note · лінк ${kv["link"] ?: "?"}$ms"
+            }
+            op == "FREQ" && status == "FAIL" && reason == "readback_mismatch" ->
+                "VTX відповів іншою частотою: ${kv["readback"]} MHz (просили ${kv["freq"]})"
+            op == "FREQ" && status == "FAIL" -> "Частота відхилена: ${reason.replace('_', ' ')}"
+            op == "POWER" && status == "OK" -> {
+                val rpt = kv["rpt"]?.toIntOrNull() ?: 0
+                "Потужність підтвердив VTX: код ${kv["readback"]}" + (if (rpt > 0) " · звітує фактичну ${rpt}" else "") + ms
+            }
+            op == "POWER" && status == "FAIL" && reason == "readback_mismatch" ->
+                "VTX відповів іншим кодом: ${kv["readback"]} (просили ${kv["power_raw"]})"
+            op == "PIT" && status == "OK" -> "Режим PIT підтвердив VTX$ms"
+            (op == "FREQ" || op == "POWER" || op == "PIT") && status == "UNVERIFIED" ->
+                if (kv["state"] == "CMD_SENT_UNVERIFIED") "Команду ${kv["cmd"]} ${kv["val"]} надіслано, але VTX не відповів на запит стану. Це не помилка: звірте результат на приймачі (VTX може не мати зворотного каналу)$ms"
+                else "VTX не підтвердив: ${kv["pit_readback"]?.let { "PIT readback=$it" } ?: reason}$ms"
+            op == "PROBE" && status == "OK" -> "Діагностика VTX ${kv["vtx"]}: ${kv["proto"]}, лінк ${kv["link"]}, лінія ${kv["line"]}$ms"
+            op == "PROBE" -> "Діагностика VTX ${kv["vtx"]}: жоден протокол не відповів, лінія ${kv["line"]}$ms"
+            op == "INFO" && status == "OK" -> "VTX відповів: ${kv["freq"]} MHz · лінк ${kv["link"] ?: "?"}$ms"
+            op == "INFO" -> "VTX не відповідає на запити$ms"
+            else -> line
+        }
     }
 
     // ---------- Підтверджені рівні потужності ----------

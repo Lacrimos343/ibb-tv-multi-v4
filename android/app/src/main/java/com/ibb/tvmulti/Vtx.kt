@@ -74,6 +74,19 @@ data class VtxInfo(
     val rMax: Int,
     val rPow: Int,
     val levelsDbm: List<Int>,
+    val rpt: Int = 0,        // Tramp: фактична потужність, яку звітує VTX (байти 8-9 відповіді 'v')
+    val link: String = "",   // який спосіб лінії запрацював: tramp-od / tramp-pp / sa-n-pp / sa-n-od / sa-i-pp / unknown
+    val blind: Boolean = false,   // VTX не відповідає на запити (readback недоступний)
+)
+
+/** Результат діагностики одного VTX (рядок «PRB result» від прошивки). */
+data class ProbeResult(
+    val vtx: Int,
+    val tramp: String,
+    val sa: String,
+    val proto: String,
+    val line: String,        // FLOATING / HELD_HIGH / HELD_LOW / OTHER
+    val hint: String = "",
 )
 
 /** Стан пристрою, який прислала прошивка рядком STATE. */
@@ -85,6 +98,7 @@ data class DeviceState(
     val raw: Int,
     val pit: Boolean,
     val relays: String,
+    val link: String = "",
     val info: VtxInfo? = null,
 )
 
