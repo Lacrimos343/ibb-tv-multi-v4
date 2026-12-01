@@ -33,7 +33,7 @@
 #include <string.h>
 #include "driver/gpio.h"
 
-#define VIDEO_ENABLED 1   // 1 = NTSC + Bluetooth (відео стартує ДО Bluetooth); 0 = лише Bluetooth/реле
+#define VIDEO_ENABLED 0   // 0 = лише Bluetooth/реле (перевірено на платі); 1 = + NTSC (ще падає, тест)
 
 #if VIDEO_ENABLED
 #if ESP_ARDUINO_VERSION_MAJOR != 2
