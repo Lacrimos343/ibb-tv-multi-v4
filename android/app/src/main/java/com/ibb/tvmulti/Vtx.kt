@@ -33,8 +33,8 @@ val VTX_MODELS: List<VtxModel> = listOf(
         index = 0, name = "SPOT DK1/DEC1", shortName = "SPOT", proto = Proto.TRAMP, band = "4.5",
         freqMinMhz = 4200, freqMaxMhz = 4996, hardMinMhz = 4000, hardMaxMhz = 5100,
         presets = listOf(4200, 4400, 4500, 4650, 4800, 4996),
-        powerCandidates = listOf(PowerCandidate(14, "14"), PowerCandidate(27, "27"), PowerCandidate(30, "30"), PowerCandidate(34, "34")),
-        powerNote = "Tramp: код, не мВт",
+        powerCandidates = listOf(PowerCandidate(14, "25"), PowerCandidate(27, "500"), PowerCandidate(30, "1000"), PowerCandidate(34, "MAX")),
+        powerNote = "Tramp SPOT: коди 14/27/30/34 (за старим стендом ≈25/500/1000/MAX мВт)",
     ),
     VtxModel(
         index = 1, name = "RUSH MAX SOLO", shortName = "MAX SOLO", proto = Proto.SMARTAUDIO, band = "5.8",
@@ -59,10 +59,10 @@ val VTX_MODELS: List<VtxModel> = listOf(
     ),
     VtxModel(
         index = 4, name = "RUSHFPV 3.3G", shortName = "RUSH 3.3", proto = Proto.TRAMP, band = "3.3",
-        freqMinMhz = 3300, freqMaxMhz = 3400, hardMinMhz = 3200, hardMaxMhz = 3500,
-        presets = listOf(3300, 3325, 3350, 3375, 3400),
-        powerCandidates = listOf(PowerCandidate(25, "25"), PowerCandidate(200, "200"), PowerCandidate(500, "500"), PowerCandidate(1000, "1000"), PowerCandidate(2000, "2000"), PowerCandidate(3000, "3000"), PowerCandidate(4000, "4000")),
-        powerNote = "Tramp: 25/200/1000 перевірено",
+        freqMinMhz = 3170, freqMaxMhz = 3470, hardMinMhz = 3100, hardMaxMhz = 3500,
+        presets = listOf(3170, 3190, 3210, 3230, 3250, 3270, 3290, 3310, 3330, 3350, 3370, 3390, 3410, 3430, 3450, 3470),
+        powerCandidates = listOf(PowerCandidate(25, "25"), PowerCandidate(200, "200"), PowerCandidate(500, "500"), PowerCandidate(1000, "1000"), PowerCandidate(2000, "2000")),
+        powerNote = "Tramp 3.3G 2W: рівні 25/200/1000/2000 мВт (500 — тест); діапазон A 3330–3470, B 3170–3310",
     ),
 )
 

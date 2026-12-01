@@ -114,18 +114,24 @@ static const VtxCfg VTX[N_VTX] = {
   {"RUSH MAX SOLO 5.8G",   PROTO_SMARTAUDIO,   16, 19, 5362, 5945, 5300, 5999},
   {"PEAK THOR T67",        PROTO_SMARTAUDIO,   32, 22, 6110, 7210, 6000, 7500},
   {"iFlight BLITZ 1.2G",   PROTO_TRAMP,        33, 23, 1080, 1360, 1000, 1400},
-  {"RUSHFPV 3.3G",         PROTO_TRAMP,        21, 27, 3300, 3400, 3200, 3500},
+  {"RUSHFPV 3.3G",         PROTO_TRAMP,        21, 27, 3170, 3470, 3100, 3500},
 };
 
+// SmartAudio: керування каналом за ІНДЕКСОМ (команда 0x07), а не частотою.
 // PEAK THOR T67: 64 каналів 6110–7210 МГц, бенди A,B,E,F,R,P,H,U по 8 (таблиця виробника / PX4 docs).
-// VTX керується ІНДЕКСОМ каналу (SmartAudio 0x07), а не частотою.
 static const uint16_t T67_FREQ[64] = {
   6110,6130,6150,6170,6190,6210,6230,6250,  6270,6290,6310,6330,6350,6370,6390,6410,
   6430,6450,6470,6490,6510,6530,6550,6570,  6590,6610,6630,6650,6670,6690,6710,6730,
   6750,6770,6790,6810,6830,6850,6870,6890,  6910,6930,6950,6970,6990,7010,7030,7050,
   7070,7090,7110,7130,7150,7170,7190,7210,  6115,6265,6425,6585,6745,6905,7065,7185 };
-static int t67Index(uint16_t mhz) {
-  for (int k = 0; k < 64; k++) if (T67_FREQ[k] == mhz) return k;
+// RUSH MAX SOLO / стандартна 5.8 ГГц таблиця TBS: A, B, E, F(Airwave), R(Race), L(LowRace) — 48 каналів.
+static const uint16_t STD58_FREQ[48] = {
+  5865,5845,5825,5805,5785,5765,5745,5725,  5733,5752,5771,5790,5809,5828,5847,5866,
+  5705,5685,5665,5645,5885,5905,5925,5945,  5740,5760,5780,5800,5820,5840,5860,5880,
+  5658,5695,5732,5769,5806,5843,5880,5917,  5621,5584,5547,5510,5473,5436,5399,5362 };
+static int saChannelIndex(int vtx, uint16_t mhz) {
+  if (vtx == 2) { for (int k = 0; k < 64; k++) if (T67_FREQ[k] == mhz) return k; }
+  if (vtx == 1) { for (int k = 0; k < 48; k++) if (STD58_FREQ[k] == mhz) return k; }
   return -1;
 }
 
@@ -220,7 +226,9 @@ static void relaySet(int i, bool on) {
 // Tramp: 9600 8N1, спокій HIGH, open-drain + pull-up.
 // SmartAudio: 4800 8N2, ІНВЕРТОВАНИЙ: спокій LOW, старт-біт HIGH (TBS rev09: «лінія має бути LOW перед кадром»).
 static const LineTiming TRAMP_T = {104, 1, false};   // 9600 8N1
-static const LineTiming SA_T    = {208, 2, true};    // 4800 8N2, інверсія
+static const LineTiming SA_TN   = {208, 2, false};   // 4800 8N2, звичайний UART (idle HIGH) — як у Betaflight
+static const LineTiming SA_TI   = {208, 2, true};    // 4800 8N2, інверсний (idle LOW) — запасний варіант
+static int8_t saInv[N_VTX] = {-1, -1, -1, -1, -1}; // яка полярність відповіла: -1 невідомо, 0 звичайна, 1 інверсна
 
 static inline void lvl(uint8_t pin, bool v) { digitalWrite(pin, v ? HIGH : LOW); }
 
@@ -417,22 +425,33 @@ static bool saTransact(int i, uint8_t cmd, const uint8_t* payload, uint8_t plen,
   f[n] = crc8DVBS2(&f[1], n - 1);      // від AA до кінця payload
   n++;
   logRaw("TX", "SA", f, n);
-  lineTx(VTX[i].dataPin, SA_T, f, n);
 
-  uint8_t rx[48];
-  size_t rn = lineRxStream(VTX[i].dataPin, SA_T, rx, sizeof(rx), 250);
-  logRaw("RX", "SA", rx, rn);
-  for (size_t k = 0; k + 4 <= rn; k++) {
-    if (rx[k] != 0xAA || rx[k + 1] != 0x55) continue;
-    uint8_t len = rx[k + 3];
-    if (len < 1 || k + 4 + len > rn) continue;
-    // Приклади відповідей у TBS rev09 не збігаються з їх же CRC, тому CRC відповіді лише логуємо:
-    // вміст усе одно перевіряється порівнянням readback із запитаним.
-    if (crc8DVBS2(&rx[k], 4 + len - 1) != rx[k + 3 + len]) emit("NOTE SA response crc mismatch (accepted)");
-    *rspCmd = rx[k + 2];
-    *rspLen = len - 1;                 // без CRC
-    memcpy(rspData, &rx[k + 4], len - 1);
-    return true;
+  // Спершу звичайний UART (idle HIGH, як у Betaflight); якщо мовчить — інверсний. Запам'ятовуємо, що відповіло.
+  const int first = (saInv[i] == 1) ? 1 : 0;
+  for (int pass = 0; pass < 2; pass++) {
+    const int pol = pass == 0 ? first : 1 - first;
+    const LineTiming& T = pol ? SA_TI : SA_TN;
+    lineTx(VTX[i].dataPin, T, f, n);
+    uint8_t rx[64];
+    size_t rn = lineRxStream(VTX[i].dataPin, T, rx, sizeof(rx), 120);
+    logRaw(pol ? "RX-INV" : "RX", "SA", rx, rn);
+    for (size_t k = 0; k + 5 <= rn; k++) {
+      if (rx[k] != 0xAA || rx[k + 1] != 0x55) continue;
+      uint8_t len = rx[k + 3];
+      if (len < 1 || len > 40) continue;
+      // Довжина може включати CRC (TBS) або ні (Betaflight): вибираємо за збігом CRC.
+      int plen2 = -1;
+      if (k + 4 + len <= rn && crc8DVBS2(&rx[k], 4 + len - 1) == rx[k + 3 + len]) plen2 = len - 1;
+      else if (k + 5 + len <= rn && crc8DVBS2(&rx[k], 4 + len) == rx[k + 4 + len]) plen2 = len;
+      else if (k + 4 + len <= rn) { plen2 = len - 1; emit("NOTE SA response crc mismatch (accepted)"); }
+      if (plen2 < 0) continue;
+      saInv[i] = pol;
+      *rspCmd = rx[k + 2];
+      *rspLen = (uint8_t)plen2;
+      memcpy(rspData, &rx[k + 4], plen2);
+      return true;
+    }
+    delay(30);
   }
   return false;
 }
@@ -557,7 +576,7 @@ static void doFreq(uint32_t id, uint16_t mhz) {
     if (ok) { rt[i].powerRaw = pw; rt[i].pit = pit; }
   } else {
     uint8_t c, d[40], l;
-    const int ci = (i == 2) ? t67Index(mhz) : -1;      // T67: канал за індексом
+    const int ci = saChannelIndex(i, mhz);          // за таблицею: канал за індексом
     if (ci >= 0) {
       uint8_t pc = (uint8_t)ci;
       saTransact(i, 0x07, &pc, 1, &c, d, &l);

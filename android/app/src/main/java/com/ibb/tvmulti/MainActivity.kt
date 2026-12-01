@@ -464,7 +464,7 @@ private fun PowerBlock(vm: VtxLinkModel, ui: UiState, model: VtxModel, dev: Devi
         val maxP = info?.rPow ?: 0
         for (c in model.powerCandidates) {
             if (maxP > 0 && c.raw > maxP) continue
-            tiles += PowerTile(c.raw, c.label, if (confirmed.contains(c.raw)) "VTX підтвердив" else "тест", confirmed.contains(c.raw))
+            tiles += PowerTile(c.raw, c.label, if (confirmed.contains(c.raw)) "VTX підтвердив" else if (c.label == c.raw.toString()) "тест" else "код ${c.raw}", confirmed.contains(c.raw))
         }
         for (v in confirmed) if (tiles.none { it.raw == v }) tiles += PowerTile(v, "$v", "VTX підтвердив", true)
     }
