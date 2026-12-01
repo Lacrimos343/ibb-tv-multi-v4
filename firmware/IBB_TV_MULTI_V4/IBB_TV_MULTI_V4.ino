@@ -39,7 +39,7 @@
 #if ESP_ARDUINO_VERSION_MAJOR != 2
 #error "IBB TV Multi v4: відео потребує Arduino-ESP32 core 2.0.x (перевірено 2.0.14). Встановіть 2.0.14 у Board Manager."
 #endif
-#include <ESP_8_BIT_GFX.h>
+#include "ESP_8_BIT_GFX.h"   // ЛОКАЛЬНА копія в папці скетча (патч IBB: один буфер) — не залежить від libraries
 #define VIDEO_TAG "video=NTSC_GPIO25"
 #else
 #define VIDEO_TAG "video=OFF"
@@ -630,13 +630,17 @@ void setup() {
   Serial.begin(115200);
   delay(100);
   memLog("start");
-#if VIDEO_ENABLED
-  videoOut.begin();                       // спершу відео: займає ~60 КБ, поки пам'ять ще вільна
-  memLog("after video");
-#endif
-  SerialBT.begin(BT_NAME);
+  SerialBT.begin(BT_NAME);                // Bluetooth ПЕРШИМ (порядок з робочої v3.9)
   delay(200);
   memLog("after BT");
+#if VIDEO_ENABLED
+  if (ESP.getMaxAllocHeap() >= 8192 && ESP.getFreeHeap() >= 90000) {
+    videoOut.begin();                     // один кадровий буфер ~61 КБ
+    memLog("after video");
+  } else {
+    emit("VIDEO SKIPPED: not enough heap");   // краще без відео, ніж цикл перезавантажень
+  }
+#endif
   SerialBT.register_callback(sppEvent);
   emitf("BOOT fw=%s all_relays=OFF %s heap=%u", FW_VERSION, VIDEO_TAG, (unsigned)ESP.getFreeHeap());
   emitState();
