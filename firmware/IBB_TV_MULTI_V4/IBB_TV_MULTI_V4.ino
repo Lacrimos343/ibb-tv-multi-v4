@@ -33,7 +33,7 @@
 #include <string.h>
 #include "driver/gpio.h"
 
-#define VIDEO_ENABLED 0   // 0 = лише Bluetooth/реле (перевірено на платі); 1 = + NTSC (ще падає, тест)
+#define VIDEO_ENABLED 1   // ДІАГНОСТИКА: 1 = NTSC, у логу буде [MEM] — 0 = лише Bluetooth/реле (працює)
 
 #if VIDEO_ENABLED
 #if ESP_ARDUINO_VERSION_MAJOR != 2
@@ -621,11 +621,15 @@ void setup() {
     rt[i].pit = false;
   }
   Serial.begin(115200);
+  delay(100);
+  Serial.printf("[MEM] start heap=%u maxblock=%u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 #if VIDEO_ENABLED
   videoOut.begin();                       // спершу відео: займає ~60 КБ, поки пам'ять ще вільна
+  Serial.printf("[MEM] after video heap=%u maxblock=%u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
 #endif
   SerialBT.begin(BT_NAME);
   delay(200);
+  Serial.printf("[MEM] after BT heap=%u maxblock=%u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
   SerialBT.register_callback(sppEvent);
   emitf("BOOT fw=%s all_relays=OFF %s heap=%u", FW_VERSION, VIDEO_TAG, (unsigned)ESP.getFreeHeap());
   emitState();
