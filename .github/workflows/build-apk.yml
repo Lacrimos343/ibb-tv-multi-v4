@@ -47,7 +47,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK=$(ls android/app/build/outputs/apk/debug/*.apk | head -1)
-          cp "$APK" IBB-TV-Multi.apk
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          cp "$APK" ../IBB-TV-Multi.apk
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest IBB-TV-Multi.apk --title "IBB TV Multi (latest APK)" --notes "Автозбірка з main: ${{ github.sha }}" --target "${{ github.sha }}"
+          gh release create latest ../IBB-TV-Multi.apk --title "IBB TV Multi (latest APK)" --notes "Автозбірка з main: ${{ github.sha }}" --target "${{ github.sha }}"
