@@ -1,7 +1,11 @@
 package com.ibb.tvmulti
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothSocket
 import android.content.Context
@@ -20,7 +24,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 private const val LOG_MAX = 200
@@ -60,35 +63,50 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
     fun connect() {
         if (_ui.value.connected || readJob?.isActive == true) return
         readJob = viewModelScope.launch(Dispatchers.IO) {
-            val adapter = BluetoothAdapter.getDefaultAdapter()
-            if (adapter == null) { log("Bluetooth недоступний на цьому телефоні"); return@launch }
-            if (!adapter.isEnabled) { log("Увімкніть Bluetooth"); return@launch }
-            val dev = adapter.bondedDevices?.firstOrNull { it.name?.startsWith("IBB-TV-MULTI") == true }
-            if (dev == null) {
-                log("Пристрій IBB-TV-MULTI не спарений. Спаруйте його в налаштуваннях Bluetooth.")
-                return@launch
-            }
             try {
-                adapter.cancelDiscovery()
-                val s = dev.createRfcommSocketToServiceRecord(SPP_UUID)
-                s.connect()
-                socket = s
-                out = s.outputStream
-                _ui.update { it.copy(connected = true) }
-                log("Підключено: ${dev.name}")
-                send("STATE")
-                val reader = BufferedReader(InputStreamReader(s.inputStream))
-                while (true) {
-                    val line = reader.readLine() ?: break
-                    onLine(line.trim())
-                }
-                log("Зв'язок розірвано")
-            } catch (e: IOException) {
-                log("Помилка Bluetooth: ${e.message}")
+                connectInternal()
+            } catch (e: SecurityException) {
+                // Немає дозволу BLUETOOTH_CONNECT: раніше це вбивало застосунок
+                log("Немає дозволу Bluetooth (BLUETOOTH_CONNECT). Дозвольте його в налаштуваннях застосунку.")
+            } catch (e: Exception) {
+                log("Помилка підключення: ${e.javaClass.simpleName}: ${e.message}")
             } finally {
                 closeSocket()
             }
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectInternal() {
+        val ctx = getApplication<Application>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            log("Немає дозволу BLUETOOTH_CONNECT. Натисніть «Підключити» ще раз і дозвольте.")
+            return
+        }
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        if (adapter == null) { log("Bluetooth недоступний на цьому телефоні"); return }
+        if (!adapter.isEnabled) { log("Увімкніть Bluetooth"); return }
+        val dev = adapter.bondedDevices?.firstOrNull { it.name?.startsWith("IBB-TV-MULTI") == true }
+        if (dev == null) {
+            log("Пристрій IBB-TV-MULTI не спарений. Спаруйте його в налаштуваннях Bluetooth.")
+            return
+        }
+        adapter.cancelDiscovery()
+        val s = dev.createRfcommSocketToServiceRecord(SPP_UUID)
+        s.connect()
+        socket = s
+        out = s.outputStream
+        _ui.update { it.copy(connected = true) }
+        log("Підключено: ${dev.name}")
+        send("STATE")
+        val reader = BufferedReader(InputStreamReader(s.inputStream))
+        while (true) {
+            val line = reader.readLine() ?: break
+            onLine(line.trim())
+        }
+        log("Зв'язок розірвано")
     }
 
     fun disconnect() {
