@@ -609,6 +609,13 @@ static void sppEvent(esp_spp_cb_event_t ev, esp_spp_cb_param_t* param) {
   if (ev == ESP_SPP_CLOSE_EVT)    emit("BT: client disconnected");
 }
 
+static void memLog(const char* tag) {
+  char b[96];
+  snprintf(b, sizeof(b), "[MEM] %s heap=%u maxblock=%u", tag,
+           (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+  Serial.println(b);
+}
+
 void setup() {
   // Спочатку реле у OFF, потім OUTPUT, щоб не було короткого імпульсу ON після reset.
   for (int i = 0; i < N_VTX; i++) {
@@ -622,14 +629,14 @@ void setup() {
   }
   Serial.begin(115200);
   delay(100);
-  Serial.printf("[MEM] start heap=%u maxblock=%u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+  memLog("start");
 #if VIDEO_ENABLED
   videoOut.begin();                       // спершу відео: займає ~60 КБ, поки пам'ять ще вільна
-  Serial.printf("[MEM] after video heap=%u maxblock=%u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+  memLog("after video");
 #endif
   SerialBT.begin(BT_NAME);
   delay(200);
-  Serial.printf("[MEM] after BT heap=%u maxblock=%u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+  memLog("after BT");
   SerialBT.register_callback(sppEvent);
   emitf("BOOT fw=%s all_relays=OFF %s heap=%u", FW_VERSION, VIDEO_TAG, (unsigned)ESP.getFreeHeap());
   emitState();
