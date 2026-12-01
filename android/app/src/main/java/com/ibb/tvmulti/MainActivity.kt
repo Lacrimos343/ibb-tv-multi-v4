@@ -591,6 +591,10 @@ private fun DiagPanel(ui: UiState, vm: VtxLinkModel) {
                 "що відповідає. ≈12 с на VTX, наприкінці все вимикається. Після неї надішліть журнал.",
             color = Muted, fontSize = 12.sp,
         )
+        Text(
+            "УВАГА: перед діагностикою на кожному VTX має бути антена або навантаження 50 Ω — VTX на кілька секунд отримує живлення.",
+            color = Warn, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+        )
         Box(
             Modifier
                 .fillMaxWidth()
