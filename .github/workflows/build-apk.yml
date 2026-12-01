@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -39,3 +42,12 @@ jobs:
           name: IBB-TV-Multi-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Publish APK to release "latest"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls android/app/build/outputs/apk/debug/*.apk | head -1)
+          cp "$APK" IBB-TV-Multi.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest IBB-TV-Multi.apk --title "IBB TV Multi (latest APK)" --notes "Автозбірка з main: ${{ github.sha }}" --target "${{ github.sha }}"
