@@ -33,7 +33,7 @@
 #include <string.h>
 #include "driver/gpio.h"
 
-#define VIDEO_ENABLED 0   // ТЕСТ: 0 = лише Bluetooth/реле без відео (перевірити пару); 1 = з NTSC
+#define VIDEO_ENABLED 1   // 1 = NTSC + Bluetooth (відео стартує ДО Bluetooth); 0 = лише Bluetooth/реле
 
 #if VIDEO_ENABLED
 #if ESP_ARDUINO_VERSION_MAJOR != 2
@@ -621,12 +621,12 @@ void setup() {
     rt[i].pit = false;
   }
   Serial.begin(115200);
+#if VIDEO_ENABLED
+  videoOut.begin();                       // спершу відео: займає ~60 КБ, поки пам'ять ще вільна
+#endif
   SerialBT.begin(BT_NAME);
   delay(200);
   SerialBT.register_callback(sppEvent);
-#if VIDEO_ENABLED
-  videoOut.begin();                       // NTSC на GPIO25 (після Bluetooth)
-#endif
   emitf("BOOT fw=%s all_relays=OFF %s heap=%u", FW_VERSION, VIDEO_TAG, (unsigned)ESP.getFreeHeap());
   emitState();
 }
