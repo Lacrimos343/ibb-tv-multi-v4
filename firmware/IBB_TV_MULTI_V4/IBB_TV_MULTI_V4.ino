@@ -53,7 +53,7 @@
 #define VIDEO_TAG "video=OFF"
 #endif
 
-#define FW_VERSION   "4.1.3"
+#define FW_VERSION   "4.1.5"
 #define BT_NAME      "IBB-TV-MULTI"
 #define N_VTX        5
 #define BOOT_MS      1050      // зафіксовано в v3.9 як стартова пауза VTX; міняти лише з вимірами
@@ -634,9 +634,15 @@ static bool saGetC(int i, int c, SaInfo* out, uint32_t listenMs) {
 }
 
 // Оновити rt[i] з відповіді SmartAudio
+// T67 у відповіді завжди повідомляє freq=5865 (перевірено на залізі), правду каже лише номер каналу → частота за таблицею виробника.
+static uint16_t saReportFreq(int i, const SaInfo& s) {
+  if (i == 2 && s.ch < 64) return T67_FREQ[s.ch];
+  return s.freq;
+}
+
 static void saApply(int i, const SaInfo& s) {
   rt[i].saVer = s.ver;
-  rt[i].freqMhz = s.freq;
+  rt[i].freqMhz = saReportFreq(i, s);
   rt[i].powerRaw = (s.ver == 2) ? s.dbm : s.pow;
   rt[i].pit = (s.mode & 0x02) != 0;      // bit1 = PitMode running
   rt[i].nLv = s.nLv;
@@ -666,7 +672,22 @@ static bool saSetRead(int i, uint8_t cmd, const uint8_t* payload, uint8_t plen, 
       }
       delay(80);
     }
-    if (linkIdx[i] >= 0) break;
+    if (linkIdx[i] >= 0) {
+      // Лінк уже працював (стенд: T67 інколи не відповідає на перший запит після команди). SET ідемпотентний —
+      // повторюємо його на тому ж лінку, даємо VTX більше часу і питаємо ще двічі, перш ніж оголосити «наосліп».
+      saTx(i, c, cmd, payload, plen);
+      *sent = true;
+      delay(250);
+      for (int tries = 0; tries < 2; tries++) {
+        if (saGetC(i, c, out, 450)) {
+          linkIdx[i] = c;
+          blind[i] = false;
+          return true;
+        }
+        delay(150);
+      }
+      break;
+    }
   }
   blind[i] = true;
   return false;
@@ -814,14 +835,20 @@ static void doFreq(uint32_t id, uint16_t mhz) {
   } else {
     const int ci = saChannelIndex(i, mhz);          // за таблицею: канал за індексом (FACTORY mode)
     SaInfo s;
-    if (ci >= 0) {
-      uint8_t pc = (uint8_t)ci;
-      ok = saSetRead(i, 0x07, &pc, 1, &s, &sent);
-    } else {
-      uint8_t p[2] = {(uint8_t)(mhz >> 8), (uint8_t)(mhz & 0xFF)};
-      ok = saSetRead(i, 0x09, p, 2, &s, &sent);
+    // Стенд (T67): приблизно кожен 4-й SET губиться, а readback віддає СТАРИЙ стан. Тому при розбіжності
+    // (або без відповіді) повторюємо SET один раз; вердикт усе одно виносить лише readback.
+    for (int att = 0; att < 2; att++) {
+      if (ci >= 0) {
+        uint8_t pc = (uint8_t)ci;
+        ok = saSetRead(i, 0x07, &pc, 1, &s, &sent);
+      } else {
+        uint8_t p[2] = {(uint8_t)(mhz >> 8), (uint8_t)(mhz & 0xFF)};
+        ok = saSetRead(i, 0x09, p, 2, &s, &sent);
+      }
+      if (ok) { saApply(i, s); got = saReportFreq(i, s); chMatch = (ci >= 0 && s.ch == (uint8_t)ci); }
+      if (ok && (got == mhz || chMatch)) break;
+      if (att == 0) delay(200);
     }
-    if (ok) { saApply(i, s); got = s.freq; chMatch = (ci >= 0 && s.ch == (uint8_t)ci); }
   }
   lineIdle(VTX[i].dataPin);
   if (!ok) { emitSentUnverified(id, i, "FREQ", mhz, t0); return; }
@@ -852,8 +879,12 @@ static void doPower(uint32_t id, uint16_t raw) {
     // v2.1: 0x80|dBm ; v2: індекс таблиці ; v1: значення DAC
     uint8_t pl = (rt[i].saVer == 2) ? (uint8_t)(0x80 | (raw & 0x7F)) : (uint8_t)raw;
     SaInfo s;
-    ok = saSetRead(i, 0x05, &pl, 1, &s, &sent);
-    if (ok) { saApply(i, s); got = rt[i].powerRaw; }
+    for (int att = 0; att < 2; att++) {      // той самий повтор SET при розбіжності, що й у FREQ
+      ok = saSetRead(i, 0x05, &pl, 1, &s, &sent);
+      if (ok) { saApply(i, s); got = rt[i].powerRaw; }
+      if (ok && got == raw) break;
+      if (att == 0) delay(200);
+    }
   }
   lineIdle(VTX[i].dataPin);
   if (!ok) { emitSentUnverified(id, i, "POWER", raw, t0); return; }
