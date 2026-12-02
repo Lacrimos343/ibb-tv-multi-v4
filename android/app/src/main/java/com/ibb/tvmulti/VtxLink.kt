@@ -171,6 +171,15 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
             log("Частота ${mhz} поза діапазоном ${lo}–${hi} MHz для ${m.name}")
             return
         }
+        // Сітка: прошивка повідомляє її в INFO (gbase/gstep), інакше — відома для моделі.
+        val g = _ui.value.device?.info?.takeIf { it.gridStep > 0 }
+        val gb = g?.gridBase ?: m.gridBase
+        val gs = g?.gridStep ?: m.gridStep
+        if (!isOnGrid(gb, gs, mhz)) {
+            val a = snapToGrid(gb, gs, mhz, lo, hi)
+            log("${m.name} приймає лише ${gb}+${gs}·n MHz; ${mhz} він би мовчки проігнорував. Найближча: ${a}")
+            return
+        }
         send("FREQ $mhz", Pending("FREQ", mhz, m.index))
     }
 
@@ -304,6 +313,8 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
             rpt = kv["rpt"]?.toIntOrNull() ?: 0,
             link = kv["link"] ?: "",
             blind = kv["blind"] == "1",
+            gridBase = kv["gbase"]?.toIntOrNull() ?: 0,
+            gridStep = kv["gstep"]?.toIntOrNull() ?: 0,
         )
         _ui.update { st -> st.copy(device = st.device?.copy(info = info)) }
     }
@@ -354,6 +365,10 @@ class VtxLinkModel(app: Application) : AndroidViewModel(app) {
             }
             op == "FREQ" && status == "FAIL" && reason == "readback_mismatch" ->
                 "VTX відповів іншою частотою: ${kv["readback"]} MHz (просили ${kv["freq"]})"
+            op == "FREQ" && status == "FAIL" && reason == "freq_not_on_vtx_grid" ->
+                "Цей VTX приймає лише ${kv["grid_base"]}+${kv["grid_step"]}·n MHz. Найближчі: ${kv["near_lo"]} або ${kv["near_hi"]}"
+            op == "FREQ" && status == "FAIL" && reason == "out_of_vtx_range" ->
+                "VTX підтримує лише ${kv["vtx_min"]}–${kv["vtx_max"]} MHz (просили ${kv["freq"]})"
             op == "FREQ" && status == "FAIL" -> "Частота відхилена: ${reason.replace('_', ' ')}"
             op == "POWER" && status == "OK" -> {
                 val rpt = kv["rpt"]?.toIntOrNull() ?: 0

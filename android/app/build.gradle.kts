@@ -12,8 +12,8 @@ android {
         applicationId = "com.ibb.tvmulti"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4200
-        versionName = "4.2.0"
+        versionCode = 4300
+        versionName = "4.3.0"
     }
 
     buildFeatures {

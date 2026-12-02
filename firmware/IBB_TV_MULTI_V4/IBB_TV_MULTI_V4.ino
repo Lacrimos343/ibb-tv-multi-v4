@@ -39,6 +39,7 @@
 #include <BluetoothSerial.h>
 #include <string.h>
 #include "driver/gpio.h"
+#include "soc/gpio_struct.h"   // GPIO.enable_w1tc — миттєве відпускання лінії після передачі
 
 #define VIDEO_ENABLED 1   // ДІАГНОСТИКА: 1 = NTSC, у логу буде [MEM] — 0 = лише Bluetooth/реле (працює)
 
@@ -52,7 +53,7 @@
 #define VIDEO_TAG "video=OFF"
 #endif
 
-#define FW_VERSION   "4.1.0"
+#define FW_VERSION   "4.1.3"
 #define BT_NAME      "IBB-TV-MULTI"
 #define N_VTX        5
 #define BOOT_MS      1050      // зафіксовано в v3.9 як стартова пауза VTX; міняти лише з вимірами
@@ -124,15 +125,19 @@ struct VtxCfg {
   uint16_t freqMax;
   uint16_t hardMin;   // розширений діапазон для спроб (FREQ приймає його; результат підтверджує readback)
   uint16_t hardMax;
+  uint16_t gridBase;  // сітка частот самого VTX (перевірено на залізі): допустимі gridBase + n*gridStep; 0 = сітки немає/невідома
+  uint16_t gridStep;
 };
 
 // Розведення з HARDWARE_MAP (v3.3+). Діапазони: паспортні (freqMin/Max) + розширені для спроб (hardMin/Max).
 static const VtxCfg VTX[N_VTX] = {
-  {"SPOT DK1/DEC1 4.5G",   PROTO_TRAMP,        17, 18, 4200, 4996, 4000, 5100},
-  {"RUSH MAX SOLO 5.8G",   PROTO_SMARTAUDIO,   16, 19, 5362, 5945, 5300, 5999},
-  {"PEAK THOR T67",        PROTO_SMARTAUDIO,   32, 22, 6110, 7210, 6000, 7500},
-  {"iFlight BLITZ 1.2G",   PROTO_TRAMP,        33, 23, 1080, 1360, 1000, 1400},
-  {"RUSHFPV 3.3G",         PROTO_TRAMP,        21, 27, 3170, 3470, 3100, 3500},
+  {"SPOT DK1/DEC1 4.5G",   PROTO_TRAMP,        17, 18, 4200, 4996, 4000, 5100,    0,  0},
+  {"RUSH MAX SOLO 5.8G",   PROTO_SMARTAUDIO,   16, 19, 5362, 5945, 5300, 5999,    0,  0},
+  {"PEAK THOR T67",        PROTO_SMARTAUDIO,   32, 22, 6110, 7210, 6000, 7500,    0,  0},
+  // BLITZ приймає ТІЛЬКИ 1080+40n (8 каналів); інші частоти VTX мовчки ігнорує (readback не змінюється) — перевірено на залізі
+  {"iFlight BLITZ 1.2G",   PROTO_TRAMP,        33, 23, 1080, 1360, 1000, 1400, 1080, 40},
+  // 3.3G: діапазон підтверджено відповіддю VTX (Tramp r), сітка 3330+20n (8 каналів) — перевірено на залізі
+  {"RUSHFPV 3.3G",         PROTO_TRAMP,        21, 27, 3330, 3470, 3330, 3470, 3330, 20},
 };
 
 // Кандидати лінку (параметри UART + спосіб передачі)
@@ -247,10 +252,11 @@ static void emitState() {
     char lv[64] = "";
     int p = 0;
     for (int k = 0; k < r.nLv && p < 56; k++) p += snprintf(lv + p, sizeof(lv) - p, k ? "/%u" : "%u", r.lv[k]);
-    emitf("INFO sel=%d proto=%s sa_ver=%d rmin=%u rmax=%u rpow=%u rpt=%u lv=%s fmin=%u fmax=%u hmin=%u hmax=%u link=%s blind=%d",
+    emitf("INFO sel=%d proto=%s sa_ver=%d rmin=%u rmax=%u rpow=%u rpt=%u lv=%s fmin=%u fmax=%u hmin=%u hmax=%u gbase=%u gstep=%u link=%s blind=%d",
           selected, vproto(selected) == PROTO_TRAMP ? "TRAMP" : "SMARTAUDIO",
           r.saVer == 255 ? -1 : (int)r.saVer, r.rMin, r.rMax, r.rPow, r.rpt, p ? lv : "-",
           VTX[selected].freqMin, VTX[selected].freqMax, VTX[selected].hardMin, VTX[selected].hardMax,
+          VTX[selected].gridBase, VTX[selected].gridStep,
           linkName(selected), blind[selected] ? 1 : 0);
   }
 }
@@ -279,55 +285,23 @@ static inline uint32_t cycPerBit(uint32_t baud) { return (uint32_t)getCpuFrequen
 
 static void lineIdle(uint8_t pin) { pinMode(pin, INPUT_PULLUP); }   // як у Betaflight/старому коді Spot: у спокої підтяжка вгору
 
-static void lineTx(uint8_t pin, const LineCfg& c, const uint8_t* b, size_t n) {
-  const uint32_t cpb = cycPerBit(c.baud);
-  const int idle = c.inv ? LOW : HIGH;
-  const int act  = c.inv ? HIGH : LOW;
-  if (c.drive == DR_PP || c.inv) {
-    pinMode(pin, OUTPUT);
-  } else {
-    pinMode(pin, OUTPUT_OPEN_DRAIN);
-    gpio_pullup_en((gpio_num_t)pin);
-  }
-  digitalWrite(pin, idle);
-  noInterrupts();                                   // ISR відео руйнує тайминг біт; тривалість ≤ ~20 мс
-  uint32_t t = ESP.getCycleCount() + 3 * cpb;       // преамбула спокою
-  waitCyc(t);
-  for (size_t i = 0; i < n; i++) {
-    const uint8_t v = b[i];
-    digitalWrite(pin, act);                         // старт-біт
-    t += cpb; waitCyc(t);
-    for (int k = 0; k < 8; k++) {                   // LSB first
-      const int bit = ((v >> k) & 1) ^ (c.inv ? 1 : 0);
-      digitalWrite(pin, bit ? HIGH : LOW);
-      t += cpb; waitCyc(t);
-    }
-    digitalWrite(pin, idle);                        // стоп-біт(и)
-    t += cpb * c.stop; waitCyc(t);
-  }
-  interrupts();
-  pinMode(pin, c.inv ? INPUT_PULLDOWN : INPUT_PULLUP);
-}
-
-// Одна «пачка»: перший старт-біт чекаємо до firstMs З УВІМКНЕНИМИ перериваннями (відео не страждає),
-// далі приймаємо байти з вимкненими перериваннями, доки пауза між байтами < 24 біт.
+// Ядро прийому одного «пачки» байтів. ПЕРЕРИВАННЯ ВЖЕ ВИМКНЕНО, перший старт-біт щойно виявлено (момент t0).
+// Жорстка стеля 60 мс і лічильник хибних стартів — щоб шумна/«плаваюча» лінія ніколи не підвішувала ядро (interrupt WDT).
 // Стоп-біт перевіряємо лише для статистики; 1 чи 2 стоп-біти — байдуже, бо наступний старт шукаємо активно.
 // stuck = лінія в неактивному для спокою стані (напр. «залипла» в LOW) — кілька кадрів поспіль без стоп-біта.
-static size_t lineRxBurst(uint8_t pin, const LineCfg& c, uint8_t* buf, size_t maxN, uint32_t firstMs, bool* stuck) {
+static size_t lineRxCore(uint8_t pin, const LineCfg& c, uint8_t* buf, size_t maxN, bool* stuck, uint32_t t0) {
   const uint32_t cpb = cycPerBit(c.baud);
   const int idle = c.inv ? LOW : HIGH;
-  pinMode(pin, c.inv ? INPUT_PULLDOWN : INPUT_PULLUP);
-  const uint32_t tw = millis();
-  while (digitalRead(pin) == idle) {
-    if (millis() - tw >= firstMs) return 0;
-  }
   size_t n = 0;
-  uint8_t bad = 0;
-  noInterrupts();
-  uint32_t t0 = ESP.getCycleCount();
+  uint8_t bad = 0, glitch = 0;
+  const uint32_t maxCyc = (uint32_t)getCpuFrequencyMhz() * 60000UL;
+  const uint32_t tStart = t0;
   for (;;) {
+    if ((uint32_t)(ESP.getCycleCount() - tStart) > maxCyc) { *stuck = true; break; }
     waitCyc(t0 + cpb / 2);                          // фільтр глітчів: старт-біт має тримати рівень до середини
-    if (digitalRead(pin) != idle) {
+    if (digitalRead(pin) == idle) {
+      if (++glitch > 6) { *stuck = true; break; }   // постійні хибні старти = шум на лінії
+    } else {
       uint8_t v = 0;
       for (int k = 0; k < 8; k++) {
         waitCyc(t0 + cpb * (k + 1) + cpb / 2);
@@ -349,6 +323,73 @@ static size_t lineRxBurst(uint8_t pin, const LineCfg& c, uint8_t* buf, size_t ma
     if (!got) break;
     t0 = ESP.getCycleCount();
   }
+  return n;
+}
+
+static inline void gpioOutputOff(uint8_t pin) {      // миттєво перевести пін на вхід (без повільного pinMode)
+  if (pin < 32) GPIO.enable_w1tc = (1UL << pin);
+  else GPIO.enable1_w1tc.val = (1UL << (pin - 32));
+}
+
+// Передача кадру. Якщо rx != nullptr: ПРИЙОМ ПОЧИНАЄТЬСЯ МИТТЄВО після останнього стоп-біта, у тій самій секції без переривань.
+// Це критично: BLITZ відповідає вже через ~6 мкс після кадру — повільний pinMode() «губив» початок відповіді.
+static void lineXfer(uint8_t pin, const LineCfg& c, const uint8_t* b, size_t n,
+                     uint8_t* rx, size_t rxMax, size_t* rxN, bool* stuck) {
+  const uint32_t cpb = cycPerBit(c.baud);
+  const int idle = c.inv ? LOW : HIGH;
+  const int act  = c.inv ? HIGH : LOW;
+  if (c.drive == DR_PP || c.inv) {
+    pinMode(pin, OUTPUT);
+    gpio_set_pull_mode((gpio_num_t)pin, c.inv ? GPIO_PULLDOWN_ONLY : GPIO_PULLUP_ONLY);   // підтяжка на момент відпускання
+  } else {
+    pinMode(pin, OUTPUT_OPEN_DRAIN);
+    gpio_pullup_en((gpio_num_t)pin);
+  }
+  digitalWrite(pin, idle);
+  noInterrupts();                                   // ISR відео руйнує тайминг біт; тривалість ≤ ~20 мс
+  uint32_t t = ESP.getCycleCount() + 3 * cpb;       // преамбула спокою
+  waitCyc(t);
+  for (size_t i = 0; i < n; i++) {
+    const uint8_t v = b[i];
+    digitalWrite(pin, act);                         // старт-біт
+    t += cpb; waitCyc(t);
+    for (int k = 0; k < 8; k++) {                   // LSB first
+      const int bit = ((v >> k) & 1) ^ (c.inv ? 1 : 0);
+      digitalWrite(pin, bit ? HIGH : LOW);
+      t += cpb; waitCyc(t);
+    }
+    digitalWrite(pin, idle);                        // стоп-біт(и)
+    t += cpb * c.stop; waitCyc(t);
+  }
+  if (rx) {
+    if (c.drive == DR_PP || c.inv) gpioOutputOff(pin);            // відпустити лінію одразу
+    const uint32_t tEnd = ESP.getCycleCount() + (uint32_t)getCpuFrequencyMhz() * 3000UL;   // перші 3 мс слухаємо без переривань
+    bool seen = false;
+    uint32_t tEdge = 0;
+    while ((int32_t)(ESP.getCycleCount() - tEnd) < 0) {
+      if (digitalRead(pin) != idle) { tEdge = ESP.getCycleCount(); seen = true; break; }
+    }
+    if (seen) *rxN = lineRxCore(pin, c, rx, rxMax, stuck, tEdge);
+  }
+  interrupts();
+  pinMode(pin, c.inv ? INPUT_PULLDOWN : INPUT_PULLUP);
+}
+
+static void lineTx(uint8_t pin, const LineCfg& c, const uint8_t* b, size_t n) {
+  lineXfer(pin, c, b, n, nullptr, 0, nullptr, nullptr);
+}
+
+// Одна «пачка»: перший старт-біт чекаємо до firstMs З УВІМКНЕНИМИ перериваннями (відео не страждає),
+// далі приймаємо байти з вимкненими перериваннями (ядро lineRxCore).
+static size_t lineRxBurst(uint8_t pin, const LineCfg& c, uint8_t* buf, size_t maxN, uint32_t firstMs, bool* stuck) {
+  const int idle = c.inv ? LOW : HIGH;
+  pinMode(pin, c.inv ? INPUT_PULLDOWN : INPUT_PULLUP);
+  const uint32_t tw = millis();
+  while (digitalRead(pin) == idle) {
+    if (millis() - tw >= firstMs) return 0;
+  }
+  noInterrupts();
+  const size_t n = lineRxCore(pin, c, buf, maxN, stuck, ESP.getCycleCount());
   interrupts();
   return n;
 }
@@ -436,11 +477,16 @@ static void trampTx(int i, int c, char op, uint16_t val) {
 
 // Запит із відповіддю: true = знайдено валідну відповідь на op.
 static bool trampAsk(int i, int c, char op, uint8_t* rsp) {
-  trampTx(i, c, op, 0);
+  uint8_t req[16];
+  trampBuild(req, op, 0);
+  logRaw("TX", TRAMP_C[c].tag, req, 16);
   uint8_t buf[64];
+  size_t n = 0;
   bool stuck = false;
   gTrampOp = op;
-  const size_t n = lineRxCollect(VTX[i].dataPin, TRAMP_C[c], buf, sizeof(buf), 450, trampDone, &stuck);
+  lineXfer(VTX[i].dataPin, TRAMP_C[c], req, 16, buf, sizeof(buf), &n, &stuck);   // TX + миттєвий прийом
+  if (!stuck && !trampDone(buf, n))
+    n += lineRxCollect(VTX[i].dataPin, TRAMP_C[c], buf + n, sizeof(buf) - n, 450, trampDone, &stuck);
   logRaw("RX", TRAMP_C[c].tag, buf, n);
   if (stuck) emit("NOTE line_stuck_low: лінія тримається LOW (підтяжка до землі на вході VTX або VTX тримає лінію)");
   return trampFind(buf, n, op, rsp);
@@ -551,10 +597,15 @@ static void saTx(int i, int c, uint8_t cmd, const uint8_t* payload, uint8_t plen
 
 static bool saAsk(int i, int c, uint8_t cmd, const uint8_t* payload, uint8_t plen, uint32_t listenMs,
                   uint8_t* rc, uint8_t* rd, uint8_t* rl) {
-  saTx(i, c, cmd, payload, plen);
+  uint8_t f[40];
+  const size_t fn = saBuild(f, cmd, payload, plen);
+  logRaw("TX", SA_C[c].tag, f, fn);
   uint8_t rx[64];
+  size_t rn = 0;
   bool stuck = false;
-  const size_t rn = lineRxCollect(VTX[i].dataPin, SA_C[c], rx, sizeof(rx), listenMs, saDone, &stuck);
+  lineXfer(VTX[i].dataPin, SA_C[c], f, fn, rx, sizeof(rx), &rn, &stuck);   // TX + миттєвий прийом
+  if (!stuck && !saDone(rx, rn))
+    rn += lineRxCollect(VTX[i].dataPin, SA_C[c], rx + rn, sizeof(rx) - rn, listenMs, saDone, &stuck);
   logRaw("RX", SA_C[c].tag, rx, rn);
   if (stuck) emit("NOTE line_stuck: лінія не повертається в стан спокою");
   return saParse(rx, rn, rc, rd, rl);
@@ -738,10 +789,25 @@ static void doFreq(uint32_t id, uint16_t mhz) {
           VTX[i].hardMin, VTX[i].hardMax, (unsigned long)msSince(t0));
     return;
   }
+  if (VTX[i].gridStep > 0) {
+    const int gb = (int)VTX[i].gridBase, gs = (int)VTX[i].gridStep, d = (int)mhz - gb;
+    if (d < 0 || d % gs != 0) {
+      // VTX приймає лише точки своєї сітки; інші мовчки ігнорує. Не шлемо марну команду — одразу даємо найближчі допустимі.
+      const int lo = (d < 0) ? gb : gb + (d / gs) * gs;
+      emitf("RES #%lu FAIL reason=freq_not_on_vtx_grid freq=%u grid_base=%d grid_step=%d near_lo=%d near_hi=%d ms=%lu",
+            (unsigned long)id, mhz, gb, gs, lo, (d < 0) ? gb : lo + gs, (unsigned long)msSince(t0));
+      return;
+    }
+  }
   const bool ext = (mhz < VTX[i].freqMin || mhz > VTX[i].freqMax);
   uint16_t got = 0;
   bool ok = false, sent = false, chMatch = false;
   if (vproto(i) == PROTO_TRAMP) {
+    if (rt[i].rMax > 0 && (mhz < rt[i].rMin || mhz > rt[i].rMax)) {   // VTX сам повідомив свій діапазон (Tramp 'r')
+      emitf("RES #%lu FAIL reason=out_of_vtx_range freq=%u vtx_min=%u vtx_max=%u ms=%lu",
+            (unsigned long)id, mhz, rt[i].rMin, rt[i].rMax, (unsigned long)msSince(t0));
+      return;
+    }
     TrampV v;
     ok = trampSetRead(i, 'F', mhz, &v, &sent);
     if (ok) { trampStoreV(i, v); got = v.freq; }
@@ -876,7 +942,7 @@ static void doProbe(uint32_t id, int n) {
 
   // 1) Слухаємо лінію, поки VTX завантажується (≈2.7 с): чи говорить він сам?
   uint32_t edges = 0;
-  for (int w = 0; w < 6; w++) edges += lineProbe(pin, true, 450);
+  for (int w = 0; w < 8; w++) edges += lineProbe(pin, true, 450);   // ≈3.6 с: SPOT відповідає лише через ≈3.5 с після подачі живлення
   // 2) Рівні лінії
   const int lvl = probeLevels(n);
 
@@ -899,7 +965,7 @@ static void doProbe(uint32_t id, int n) {
   int saOk = -1;
   SaInfo sv;
   memset(&sv, 0, sizeof(sv));
-  for (int c = 0; c < N_SA_C && saOk < 0; c++) {
+  for (int c = 0; c < N_SA_C && saOk < 0 && trampOk < 0; c++) {   // якщо Tramp відповів — SmartAudio не чіпаємо
     if (saGetC(n, c, &sv, 700)) saOk = c;
     delay(100);
   }
@@ -940,6 +1006,96 @@ static void doProbe(uint32_t id, int n) {
   }
 }
 
+// ---------- SCOPE: «осцилограф» лінії даних (діагностика, коли протокол/полярність невідомі) ----------
+// SCOPE <vtx> [кандидат]  — живить VTX (≈3.6 с), надсилає один запит (Tramp 'v' або SmartAudio Get) обраним кандидатом
+// і записує всі перепади рівня на лінії одразу після кадру (до 70 мс, роздільність ≈1 мкс).
+// Кандидат 9 = пасивно, без передачі. Вивід: SCOPE … t:рівень, де t — мкс від кінця передачі.
+#define SCOPE_MAX 480
+static uint32_t scopeT[SCOPE_MAX];
+static uint8_t  scopeV[SCOPE_MAX];
+
+static void doScope(uint32_t id, int n, int cand) {
+  const uint32_t t0 = millis();
+  if (n < 0 || n >= N_VTX) {
+    emitf("RES #%lu FAIL reason=bad_vtx_index ms=%lu", (unsigned long)id, (unsigned long)msSince(t0));
+    return;
+  }
+  const uint8_t pin = VTX[n].dataPin;
+  if (selected != n || !rt[n].powered) {
+    relaysAllOff();
+    selected = -1;
+    delay(400);
+    relaySet(n, true);
+    selected = n;
+    delay(3600);                                    // повне завантаження VTX
+  }
+  const bool passive = (cand == 9);
+  const bool isTr = (vproto(n) == PROTO_TRAMP);
+  const int nc = isTr ? N_TRAMP_C : N_SA_C;
+  if (!passive && (cand < 0 || cand >= nc)) cand = 0;
+  const LineCfg& lc = passive ? (isTr ? TRAMP_C[0] : SA_C[0]) : (isTr ? TRAMP_C[cand] : SA_C[cand]);
+
+  pinMode(pin, lc.inv ? INPUT_PULLDOWN : INPUT_PULLUP);
+  delay(5);
+  const int lvBefore = digitalRead(pin);
+  if (!passive) {
+    uint8_t f[40];
+    size_t fn;
+    if (isTr) { uint8_t p[16]; trampBuild(p, 'v', 0); memcpy(f, p, 16); fn = 16; }
+    else      { fn = saBuild(f, 0x03, nullptr, 0); }
+    logRaw("TX", lc.tag, f, fn);
+    // передача без викиду рівня в INPUT_PULLUP: після кадру одразу вмикаємо запис
+    const uint32_t cpb = cycPerBit(lc.baud);
+    const int idle = lc.inv ? LOW : HIGH;
+    const int act  = lc.inv ? HIGH : LOW;
+    if (lc.drive == DR_PP || lc.inv) pinMode(pin, OUTPUT);
+    else { pinMode(pin, OUTPUT_OPEN_DRAIN); gpio_pullup_en((gpio_num_t)pin); }
+    digitalWrite(pin, idle);
+    noInterrupts();
+    uint32_t t = ESP.getCycleCount() + 3 * cpb;
+    waitCyc(t);
+    for (size_t i = 0; i < fn; i++) {
+      const uint8_t v = f[i];
+      digitalWrite(pin, act);  t += cpb; waitCyc(t);
+      for (int k = 0; k < 8; k++) {
+        const int bit = ((v >> k) & 1) ^ (lc.inv ? 1 : 0);
+        digitalWrite(pin, bit ? HIGH : LOW); t += cpb; waitCyc(t);
+      }
+      digitalWrite(pin, idle); t += cpb * lc.stop; waitCyc(t);
+    }
+    pinMode(pin, lc.inv ? INPUT_PULLDOWN : INPUT_PULLUP);
+  } else {
+    noInterrupts();
+  }
+  const uint32_t mhz = (uint32_t)getCpuFrequencyMhz();
+  const uint32_t cStart = ESP.getCycleCount();
+  const uint32_t cMax = mhz * 70000UL;
+  int prev = digitalRead(pin);
+  const int first = prev;
+  uint32_t cnt = 0;
+  while (cnt < SCOPE_MAX) {
+    const int v = digitalRead(pin);
+    const uint32_t dt = ESP.getCycleCount() - cStart;
+    if (dt > cMax) break;
+    if (v != prev) { scopeT[cnt] = dt / mhz; scopeV[cnt] = (uint8_t)v; cnt++; prev = v; }
+  }
+  interrupts();
+  lineIdle(pin);
+  emitf("SCOPE vtx=%d link=%s before=%d first=%d edges=%lu full=%d window_us=70000", n, passive ? "passive" : lc.tag,
+        lvBefore, first, (unsigned long)cnt, cnt >= SCOPE_MAX ? 1 : 0);
+  char line[200];
+  uint32_t k = 0;
+  while (k < cnt) {
+    int len = snprintf(line, sizeof(line), "SCOPE e");
+    for (int j = 0; j < 16 && k < cnt; j++, k++) {
+      len += snprintf(line + len, sizeof(line) - len, " %lu:%u", (unsigned long)scopeT[k], (unsigned)scopeV[k]);
+    }
+    emit(line);
+    delay(8);
+  }
+  emitf("RES #%lu OK scope=1 vtx=%d edges=%lu ms=%lu", (unsigned long)id, n, (unsigned long)cnt, (unsigned long)msSince(t0));
+}
+
 // ---------- Розбір команд ----------
 static void handleLine(char* line) {
   // Очікуємо: #<id> <CMD> [аргументи]
@@ -961,7 +1117,7 @@ static void handleLine(char* line) {
   emitf("EVT #%lu ACCEPTED", (unsigned long)id);
 
   if (!strcmp(cmd, "HELLO")) {
-    emitf("RES #%lu OK fw=%s vtx=%d cap=probe,link", (unsigned long)id, FW_VERSION, N_VTX);
+    emitf("RES #%lu OK fw=%s vtx=%d cap=probe,link,scope", (unsigned long)id, FW_VERSION, N_VTX);
   } else if (!strcmp(cmd, "SELECT")) {
     doSelect(id, arg ? (int8_t)atoi(arg) : -1);
   } else if (!strcmp(cmd, "FREQ")) {
@@ -976,6 +1132,11 @@ static void handleLine(char* line) {
     doInfo(id);
   } else if (!strcmp(cmd, "PROBE")) {
     doProbe(id, arg ? atoi(arg) : (int)selected);
+  } else if (!strcmp(cmd, "SCOPE")) {
+    int sv = arg ? atoi(arg) : (int)selected, sc = 0;
+    const char* sp2 = arg ? strchr(arg, ' ') : nullptr;
+    if (sp2) sc = atoi(sp2 + 1);
+    doScope(id, sv, sc);
   } else if (!strcmp(cmd, "OFF")) {
     relaysAllOff();
     selected = -1;

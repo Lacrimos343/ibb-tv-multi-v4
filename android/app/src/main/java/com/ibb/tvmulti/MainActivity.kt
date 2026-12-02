@@ -375,25 +375,42 @@ private fun SectionTitle(icon: ImageVector, text: String) {
 // ---------- Частота ----------
 @Composable
 private fun FreqBlock(vm: VtxLinkModel, ui: UiState, model: VtxModel, dev: DeviceState?) {
-    val lo = if (ui.extendedRange) model.hardMinMhz else model.freqMinMhz
-    val hi = if (ui.extendedRange) model.hardMaxMhz else model.freqMaxMhz
+    val info = dev?.info
+    val baseLo = if (ui.extendedRange) model.hardMinMhz else model.freqMinMhz
+    val baseHi = if (ui.extendedRange) model.hardMaxMhz else model.freqMaxMhz
+    // VTX сам повідомив свій діапазон (Tramp 'r') — звужуємо до нього, якщо перетин непорожній
+    val vtxRange = info?.takeIf { it.rMax > it.rMin && maxOf(baseLo, it.rMin) <= minOf(baseHi, it.rMax) }
+    val lo = if (vtxRange != null) maxOf(baseLo, vtxRange.rMin) else baseLo
+    val hi = if (vtxRange != null) minOf(baseHi, vtxRange.rMax) else baseHi
+    // Сітка частот VTX: з прошивки (INFO gbase/gstep), інакше відома для моделі. Поза сіткою VTX мовчки ігнорує команду.
+    val gridInfo = info?.takeIf { it.gridStep > 0 }
+    val gb = gridInfo?.gridBase ?: model.gridBase
+    val gs = gridInfo?.gridStep ?: model.gridStep
     var target by remember(model.index) { mutableStateOf("") }
     // Підставляємо підтверджену частоту, коли вона прийшла
     LaunchedEffect(model.index, dev?.freq) {
         if (target.isEmpty() && (dev?.freq ?: 0) > 0) target = dev?.freq.toString()
     }
     val value = target.toIntOrNull()
+    val onGrid = value != null && isOnGrid(gb, gs, value)
+    val canApply = value != null && onGrid
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionTitle(Icons.Filled.Tune, "ЧАСТОТА")
 
-        // Крок: квадратні кнопки
+        // Крок: квадратні кнопки (для VTX із сіткою — по каналах, щоб не потрапити на «мертву» частоту)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (d in listOf(-50, -10, -1, 1, 10, 50)) {
+            val steps = if (gs > 0) listOf(-3, -2, -1, 1, 2, 3) else listOf(-50, -10, -1, 1, 10, 50)
+            for (d in steps) {
                 Box(Modifier.weight(1f)) {
-                    SquareBtn(label = if (d > 0) "+$d" else "$d", sub = "", highlighted = false) {
+                    SquareBtn(label = if (d > 0) "+$d" else "$d", sub = if (gs > 0) "кан." else "", highlighted = false) {
                         val base = value ?: dev?.freq?.takeIf { it > 0 } ?: model.presets.first()
-                        target = (base + d).coerceIn(lo, hi).toString()
+                        target = if (gs > 0) {
+                            val cur = snapToGrid(gb, gs, base, lo, hi)
+                            snapToGrid(gb, gs, cur + d * gs, lo, hi).toString()
+                        } else {
+                            (base + d).coerceIn(lo, hi).toString()
+                        }
                     }
                 }
             }
@@ -429,17 +446,34 @@ private fun FreqBlock(vm: VtxLinkModel, ui: UiState, model: VtxModel, dev: Devic
             Box(
                 Modifier
                     .clip(RoundedCornerShape(16.dp))
-                    .background(if (value != null) Khaki else Line)
-                    .clickable(enabled = value != null) { value?.let { vm.setFreq(it) } }
+                    .background(if (canApply) Khaki else Line)
+                    .clickable(enabled = canApply) { value?.let { vm.setFreq(it) } }
                     .padding(horizontal = 22.dp, vertical = 18.dp),
             ) {
                 Text("ЗАСТОСУВАТИ", color = Bg, fontWeight = FontWeight.Black, fontSize = 13.sp)
             }
         }
 
+        if (value != null && !onGrid) {
+            val near = snapToGrid(gb, gs, value, lo, hi)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("$value MHz не на сітці VTX — він би мовчки проігнорував.", color = Warn, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text(
+                    "→ $near",
+                    color = Bg, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Warn)
+                        .clickable { target = near.toString() }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+        }
+
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Діапазон: $lo–$hi MHz", color = Muted, fontSize = 12.sp)
+                if (gs > 0) Text("Сітка VTX: $gb + $gs·n MHz (тільки ці частоти)", color = Muted, fontSize = 12.sp)
                 Text("Розширений діапазон — спроба; результат підтверджує тільки VTX.", color = Muted, fontSize = 11.sp)
             }
             Switch(
@@ -448,7 +482,6 @@ private fun FreqBlock(vm: VtxLinkModel, ui: UiState, model: VtxModel, dev: Devic
                 colors = SwitchDefaults.colors(checkedTrackColor = Olive, checkedThumbColor = Khaki),
             )
         }
-        val info = dev?.info
         if (info != null && info.rMax > 0) {
             Text("VTX повідомляє діапазон: ${info.rMin}–${info.rMax} MHz", color = Ok, fontSize = 12.sp)
         }

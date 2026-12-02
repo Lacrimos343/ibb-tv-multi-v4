@@ -26,7 +26,25 @@ data class VtxModel(
     val presets: List<Int>,
     val powerCandidates: List<PowerCandidate>,
     val powerNote: String,
-)
+    /** Сітка частот самого VTX (перевірено на залізі): допустимі gridBase + n*gridStep. 0 = сітки немає. */
+    val gridBase: Int = 0,
+    val gridStep: Int = 0,
+) {
+    val hasGrid: Boolean get() = gridStep > 0
+}
+
+/** Чи частота потрапляє на сітку VTX (для VTX без сітки — завжди так). */
+fun isOnGrid(base: Int, step: Int, mhz: Int): Boolean = step <= 0 || (mhz >= base && (mhz - base) % step == 0)
+
+/** Найближча частота сітки (для VTX без сітки повертає mhz без змін), обмежена діапазоном lo..hi. */
+fun snapToGrid(base: Int, step: Int, mhz: Int, lo: Int, hi: Int): Int {
+    if (step <= 0) return mhz.coerceIn(lo, hi)
+    val firstN = maxOf(0, Math.floorDiv(lo - base + step - 1, step))   // перша точка сітки >= lo (сітка починається з base)
+    val lastN = Math.floorDiv(hi - base, step)               // остання точка сітки <= hi
+    if (firstN > lastN) return mhz.coerceIn(lo, hi)
+    val n = ((mhz - base).toDouble() / step).roundToInt().coerceIn(firstN, lastN)
+    return base + n * step
+}
 
 val VTX_MODELS: List<VtxModel> = listOf(
     VtxModel(
@@ -56,13 +74,15 @@ val VTX_MODELS: List<VtxModel> = listOf(
         presets = listOf(1080, 1120, 1160, 1200, 1240, 1280, 1320, 1360),
         powerCandidates = listOf(PowerCandidate(25, "25"), PowerCandidate(400, "400"), PowerCandidate(800, "800"), PowerCandidate(1600, "1600")),
         powerNote = "Tramp: значення таблиці iFlight",
+        gridBase = 1080, gridStep = 40,
     ),
     VtxModel(
         index = 4, name = "RUSHFPV 3.3G", shortName = "RUSH 3.3", proto = Proto.TRAMP, band = "3.3",
-        freqMinMhz = 3170, freqMaxMhz = 3470, hardMinMhz = 3100, hardMaxMhz = 3500,
-        presets = listOf(3170, 3190, 3210, 3230, 3250, 3270, 3290, 3310, 3330, 3350, 3370, 3390, 3410, 3430, 3450, 3470),
+        freqMinMhz = 3330, freqMaxMhz = 3470, hardMinMhz = 3330, hardMaxMhz = 3470,
+        presets = listOf(3330, 3350, 3370, 3390, 3410, 3430, 3450, 3470),
         powerCandidates = listOf(PowerCandidate(25, "25"), PowerCandidate(200, "200"), PowerCandidate(500, "500"), PowerCandidate(1000, "1000"), PowerCandidate(2000, "2000")),
-        powerNote = "Tramp 3.3G 2W: рівні 25/200/1000/2000 мВт (500 — тест); діапазон A 3330–3470, B 3170–3310",
+        powerNote = "Tramp 3.3G 2W: рівні 25/200/1000/2000 мВт (200 перевірено на залізі); 8 каналів 3330–3470 крок 20",
+        gridBase = 3330, gridStep = 20,
     ),
 )
 
@@ -77,6 +97,8 @@ data class VtxInfo(
     val rpt: Int = 0,        // Tramp: фактична потужність, яку звітує VTX (байти 8-9 відповіді 'v')
     val link: String = "",   // який спосіб лінії запрацював: tramp-od / tramp-pp / sa-n-pp / sa-n-od / sa-i-pp / unknown
     val blind: Boolean = false,   // VTX не відповідає на запити (readback недоступний)
+    val gridBase: Int = 0,        // сітка частот, яку повідомила прошивка (0 = немає)
+    val gridStep: Int = 0,
 )
 
 /** Результат діагностики одного VTX (рядок «PRB result» від прошивки). */
